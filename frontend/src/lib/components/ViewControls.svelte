@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ListIcon from "@lucide/svelte/icons/list";
 	import LayoutGridIcon from "@lucide/svelte/icons/layout-grid";
-	import type { ViewMode } from "$lib/stores/preferences.svelte.js";
+	import type { ViewMode } from "#lib/stores/preferences.svelte.js";
 
 	let {
 		viewMode,

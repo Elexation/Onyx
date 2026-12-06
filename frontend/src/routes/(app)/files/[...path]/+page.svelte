@@ -2,48 +2,48 @@
 	import { untrack } from "svelte";
 	import { page } from "$app/state";
 	import { goto, replaceState } from "$app/navigation";
-	import { listDirectory, getDownloadUrl, getZipDownloadUrl, move, mkdir } from "$lib/api/files.js";
-	import { basename, filesRoute } from "$lib/utils";
-	import { checkConflicts, type ConflictInfo } from "$lib/api/upload.js";
-	import type { DirectoryListing, FileInfo } from "$lib/types";
-	import type { SortField, SortDir, ViewMode } from "$lib/stores/preferences.svelte.js";
-	import { preferences } from "$lib/stores/preferences.svelte.js";
-	import { selection } from "$lib/stores/selection.svelte.js";
-	import { clipboard } from "$lib/stores/clipboard.svelte.js";
+	import { listDirectory, getDownloadUrl, getZipDownloadUrl, move, mkdir } from "#lib/api/files.js";
+	import { basename, filesRoute } from "#lib/utils.ts";
+	import { checkConflicts, type ConflictInfo } from "#lib/api/upload.js";
+	import type { DirectoryListing, FileInfo } from "#lib/types.ts";
+	import type { SortField, SortDir, ViewMode } from "#lib/stores/preferences.svelte.js";
+	import { preferences } from "#lib/stores/preferences.svelte.js";
+	import { selection } from "#lib/stores/selection.svelte.js";
+	import { clipboard } from "#lib/stores/clipboard.svelte.js";
 
-	import { trashCount } from "$lib/stores/trashCount.svelte.js";
-	import { trashEnabled } from "$lib/stores/trashEnabled.svelte.js";
-	import { sharesEnabled } from "$lib/stores/sharesEnabled.svelte.js";
-	import { sharedPaths } from "$lib/stores/sharedPaths.svelte.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
-	import { addFiles, startUpload } from "$lib/upload/uppy.js";
-	import { changes } from "$lib/changes";
-	import { shortcuts, type ShortcutMap } from "$lib/actions/keyboard.js";
+	import { trashCount } from "#lib/stores/trashCount.svelte.js";
+	import { trashEnabled } from "#lib/stores/trashEnabled.svelte.js";
+	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
+	import { sharedPaths } from "#lib/stores/sharedPaths.svelte.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
+	import { addFiles, startUpload } from "#lib/upload/uppy.js";
+	import { changes } from "#lib/changes.ts";
+	import { shortcuts, type ShortcutMap } from "#lib/actions/keyboard.js";
 	import { toast } from "svelte-sonner";
-	import Breadcrumbs from "$lib/components/Breadcrumbs.svelte";
-	import LoadingState from "$lib/components/LoadingState.svelte";
-	import FileList from "$lib/components/FileList.svelte";
-	import FileGrid from "$lib/components/FileGrid.svelte";
-	import FileToolbar from "$lib/components/FileToolbar.svelte";
-	import ViewControls from "$lib/components/ViewControls.svelte";
-	import UploadZone from "$lib/components/UploadZone.svelte";
-	import MobileFAB from "$lib/components/MobileFAB.svelte";
-	import RenameDialog from "$lib/components/dialogs/RenameDialog.svelte";
-	import NewFolderDialog from "$lib/components/dialogs/NewFolderDialog.svelte";
-	import DeleteDialog from "$lib/components/dialogs/DeleteDialog.svelte";
-	import MoveDialog from "$lib/components/dialogs/MoveDialog.svelte";
-	import ConflictDialog, { type ConflictPair } from "$lib/components/dialogs/ConflictDialog.svelte";
+	import Breadcrumbs from "#lib/components/Breadcrumbs.svelte";
+	import LoadingState from "#lib/components/LoadingState.svelte";
+	import FileList from "#lib/components/FileList.svelte";
+	import FileGrid from "#lib/components/FileGrid.svelte";
+	import FileToolbar from "#lib/components/FileToolbar.svelte";
+	import ViewControls from "#lib/components/ViewControls.svelte";
+	import UploadZone from "#lib/components/UploadZone.svelte";
+	import MobileFAB from "#lib/components/MobileFAB.svelte";
+	import RenameDialog from "#lib/components/dialogs/RenameDialog.svelte";
+	import NewFolderDialog from "#lib/components/dialogs/NewFolderDialog.svelte";
+	import DeleteDialog from "#lib/components/dialogs/DeleteDialog.svelte";
+	import MoveDialog from "#lib/components/dialogs/MoveDialog.svelte";
+	import ConflictDialog, { type ConflictPair } from "#lib/components/dialogs/ConflictDialog.svelte";
 	import FolderConflictDialog, {
 		type FolderConflictPair,
 		type FolderResolution,
-	} from "$lib/components/dialogs/FolderConflictDialog.svelte";
-	import LargeUploadDialog from "$lib/components/dialogs/LargeUploadDialog.svelte";
-	import { uploadState } from "$lib/stores/upload.svelte.js";
-	import VersionHistoryDialog from "$lib/components/dialogs/VersionHistoryDialog.svelte";
-	import ShareDialog from "$lib/components/dialogs/ShareDialog.svelte";
-	import PreviewModal from "$lib/components/preview/PreviewModal.svelte";
-	import { canPreview, getPreviewType } from "$lib/preview.js";
-	import { audioPlayer } from "$lib/stores/audioPlayer.svelte.js";
+	} from "#lib/components/dialogs/FolderConflictDialog.svelte";
+	import LargeUploadDialog from "#lib/components/dialogs/LargeUploadDialog.svelte";
+	import { uploadState } from "#lib/stores/upload.svelte.js";
+	import VersionHistoryDialog from "#lib/components/dialogs/VersionHistoryDialog.svelte";
+	import ShareDialog from "#lib/components/dialogs/ShareDialog.svelte";
+	import PreviewModal from "#lib/components/preview/PreviewModal.svelte";
+	import { canPreview, getPreviewType } from "#lib/preview.js";
+	import { audioPlayer } from "#lib/stores/audioPlayer.svelte.js";
 
 	const path = $derived(page.params.path ?? "");
 
@@ -188,7 +188,7 @@
 		if (!h) return;
 
 		highlightName = h;
-		replaceState(page.url, {});
+		replaceState(page.url.href, {});
 
 		clearTimeout(highlightTimer);
 		highlightTimer = setTimeout(() => { highlightName = null; }, 2000);

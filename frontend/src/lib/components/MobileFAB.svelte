@@ -1,5 +1,5 @@
 <script lang="ts">
-	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+	import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.js";
 	import PlusIcon from "@lucide/svelte/icons/plus";
 	import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
 	import FileUpIcon from "@lucide/svelte/icons/file-up";

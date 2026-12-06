@@ -1,5 +1,5 @@
-import { request } from "$lib/api";
-import type { TrashItem } from "$lib/types";
+import { request } from "#lib/api.ts";
+import type { TrashItem } from "#lib/types.ts";
 
 export type RestoreStrategy = "replace" | "keepBoth" | "skip";
 

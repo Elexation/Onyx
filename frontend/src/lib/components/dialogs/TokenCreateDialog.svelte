@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
-	import * as Dialog from "$lib/components/ui/dialog/index.js";
-	import * as Select from "$lib/components/ui/select/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { Input } from "$lib/components/ui/input/index.js";
-	import { Label } from "$lib/components/ui/label/index.js";
-	import { createToken } from "$lib/api/tokens.js";
+	import * as Dialog from "#lib/components/ui/dialog/index.js";
+	import * as Select from "#lib/components/ui/select/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { Input } from "#lib/components/ui/input/index.js";
+	import { Label } from "#lib/components/ui/label/index.js";
+	import { createToken } from "#lib/api/tokens.js";
 	import { toast } from "svelte-sonner";
 	import CheckIcon from "@lucide/svelte/icons/check";
 	import CopyIcon from "@lucide/svelte/icons/copy";
 	import KeyRoundIcon from "@lucide/svelte/icons/key-round";
-	import type { PersonalAccessToken, TokenScope } from "$lib/types.js";
-	import { formatAbsoluteDate } from "$lib/utils/format.js";
-	import { copyToClipboard } from "$lib/utils/clipboard.js";
+	import type { PersonalAccessToken, TokenScope } from "#lib/types.js";
+	import { formatAbsoluteDate } from "#lib/utils/format.js";
+	import { copyToClipboard } from "#lib/utils/clipboard.js";
 
 	let {
 		open = $bindable(false),

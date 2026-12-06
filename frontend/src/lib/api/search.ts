@@ -1,5 +1,5 @@
-import { request } from "$lib/api";
-import type { SearchResult } from "$lib/types";
+import { request } from "#lib/api.ts";
+import type { SearchResult } from "#lib/types.ts";
 
 export interface SearchResponse {
 	results: SearchResult[];

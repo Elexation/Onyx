@@ -1,5 +1,5 @@
 import type { Action } from "svelte/action";
-import { selection } from "$lib/stores/selection.svelte.js";
+import { selection } from "#lib/stores/selection.svelte.js";
 
 export const DRAG_MIME = "application/x-onyx-paths";
 

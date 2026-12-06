@@ -1,6 +1,6 @@
-import { getSettings } from "$lib/api/settings.js";
-import { changes } from "$lib/changes";
-import { parseDurationHours } from "$lib/utils/format.js";
+import { getSettings } from "#lib/api/settings.js";
+import { changes } from "#lib/changes.ts";
+import { parseDurationHours } from "#lib/utils/format.js";
 
 let enabled = $state(true);
 // Auto-purge age in hours; 0 = never, null = unknown

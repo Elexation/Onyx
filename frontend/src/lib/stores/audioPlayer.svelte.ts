@@ -1,4 +1,4 @@
-import { getPreviewUrl } from "$lib/preview.js";
+import { getPreviewUrl } from "#lib/preview.js";
 
 class AudioPlayerState {
 	path = $state<string | null>(null);

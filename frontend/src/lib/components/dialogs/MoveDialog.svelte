@@ -1,10 +1,10 @@
 <script lang="ts">
-	import * as Dialog from "$lib/components/ui/dialog/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { move, copy, listDirectory } from "$lib/api/files.js";
-	import type { BatchResult } from "$lib/api/files.js";
+	import * as Dialog from "#lib/components/ui/dialog/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { move, copy, listDirectory } from "#lib/api/files.js";
+	import type { BatchResult } from "#lib/api/files.js";
 	import { toast } from "svelte-sonner";
-	import LoadingState from "$lib/components/LoadingState.svelte";
+	import LoadingState from "#lib/components/LoadingState.svelte";
 	import FolderIcon from "@lucide/svelte/icons/folder";
 	import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
 	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";

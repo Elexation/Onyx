@@ -1,5 +1,5 @@
-import { trashCount as fetchTrashCount } from "$lib/api/trash.js";
-import { changes } from "$lib/changes";
+import { trashCount as fetchTrashCount } from "#lib/api/trash.js";
+import { changes } from "#lib/changes.ts";
 
 let count = $state(0);
 let unsub: (() => void) | null = null;

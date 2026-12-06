@@ -1,6 +1,6 @@
-import { request } from "$lib/api";
-import { encodeFilePath } from "$lib/utils";
-import type { DirectoryListing } from "$lib/types";
+import { request } from "#lib/api.ts";
+import { encodeFilePath } from "#lib/utils.ts";
+import type { DirectoryListing } from "#lib/types.ts";
 
 export async function listDirectory(path: string, opts?: { dirsOnly?: boolean }): Promise<DirectoryListing> {
 	const trimmed = path.replace(/^\/+/, "");

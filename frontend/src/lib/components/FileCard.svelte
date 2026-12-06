@@ -1,18 +1,18 @@
 <script lang="ts">
-	import type { FileInfo } from "$lib/types";
-	import { formatFileSize } from "$lib/utils/format.js";
-	import { selection } from "$lib/stores/selection.svelte.js";
-	import { clipboard } from "$lib/stores/clipboard.svelte.js";
+	import type { FileInfo } from "#lib/types.ts";
+	import { formatFileSize } from "#lib/utils/format.js";
+	import { selection } from "#lib/stores/selection.svelte.js";
+	import { clipboard } from "#lib/stores/clipboard.svelte.js";
 	import FileIcon from "./FileIcon.svelte";
 	import ThumbnailImage from "./ThumbnailImage.svelte";
 	import FileContextMenu from "./FileContextMenu.svelte";
 	import Link2Icon from "@lucide/svelte/icons/link-2";
 	import CheckIcon from "@lucide/svelte/icons/check";
-	import { sharedPaths } from "$lib/stores/sharedPaths.svelte.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
-	import { longpress } from "$lib/actions/longpress.js";
-	import { draggable } from "$lib/actions/draggable.js";
-	import { droppable } from "$lib/actions/droppable.js";
+	import { sharedPaths } from "#lib/stores/sharedPaths.svelte.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
+	import { longpress } from "#lib/actions/longpress.js";
+	import { draggable } from "#lib/actions/draggable.js";
+	import { droppable } from "#lib/actions/droppable.js";
 
 	let {
 		item,

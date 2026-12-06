@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { selection } from "$lib/stores/selection.svelte.js";
-	import { clipboard } from "$lib/stores/clipboard.svelte.js";
-	import { sharesEnabled } from "$lib/stores/sharesEnabled.svelte.js";
-	import UploadButton from "$lib/components/UploadButton.svelte";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { selection } from "#lib/stores/selection.svelte.js";
+	import { clipboard } from "#lib/stores/clipboard.svelte.js";
+	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
+	import UploadButton from "#lib/components/UploadButton.svelte";
 	import FolderPlusIcon from "@lucide/svelte/icons/folder-plus";
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 	import ClipboardPasteIcon from "@lucide/svelte/icons/clipboard-paste";

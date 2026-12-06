@@ -2,9 +2,9 @@
 	import "../app.css";
 	import { goto } from "$app/navigation";
 	import { page } from "$app/state";
-	import { auth, checkStatus } from "$lib/auth.svelte.js";
+	import { auth, checkStatus } from "#lib/auth.svelte.js";
 	import { onMount } from "svelte";
-	import Button from "$lib/components/ui/button/button.svelte";
+	import Button from "#lib/components/ui/button/button.svelte";
 
 	let { children } = $props();
 
@@ -42,9 +42,9 @@
 
 	const redirectTarget = $derived(resolveRedirect(page.url.pathname, auth));
 
-	// replaceState: a pushed entry would make Back land on the redirecting page again
+	// replace: a pushed entry would make Back land on the redirecting page again
 	$effect(() => {
-		if (redirectTarget) goto(redirectTarget, { replaceState: true });
+		if (redirectTarget) goto(redirectTarget, { replace: true });
 	});
 </script>
 

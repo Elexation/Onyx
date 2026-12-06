@@ -1,9 +1,9 @@
 <script lang="ts">
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { deleteFiles } from "$lib/api/files.js";
-	import { trashEnabled as trashStore } from "$lib/stores/trashEnabled.svelte.js";
-	import { basename } from "$lib/utils";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { deleteFiles } from "#lib/api/files.js";
+	import { trashEnabled as trashStore } from "#lib/stores/trashEnabled.svelte.js";
+	import { basename } from "#lib/utils.ts";
 	import { toast } from "svelte-sonner";
 
 	let {

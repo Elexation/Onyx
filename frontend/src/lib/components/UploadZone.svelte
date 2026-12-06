@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getDroppedFiles } from "@uppy/utils";
-	import { uploadState } from "$lib/stores/upload.svelte.js";
+	import { uploadState } from "#lib/stores/upload.svelte.js";
 	import { toast } from "svelte-sonner";
 	import UploadIcon from "@lucide/svelte/icons/upload";
 	import type { Snippet } from "svelte";

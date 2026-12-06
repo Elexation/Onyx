@@ -1,4 +1,4 @@
-import { selection } from "$lib/stores/selection.svelte.js";
+import { selection } from "#lib/stores/selection.svelte.js";
 
 interface GridLayout {
 	mode: "grid";

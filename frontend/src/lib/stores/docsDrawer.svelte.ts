@@ -1,4 +1,4 @@
-import { overview, groups, matchesFilter } from "$lib/docs/api-sections.js";
+import { overview, groups, matchesFilter } from "#lib/docs/api-sections.js";
 
 let open = $state(false);
 let filterQuery = $state("");

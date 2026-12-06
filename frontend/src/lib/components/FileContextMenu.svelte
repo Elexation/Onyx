@@ -1,11 +1,11 @@
 <script lang="ts">
-	import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
-	import { selection } from "$lib/stores/selection.svelte.js";
-	import { clipboard } from "$lib/stores/clipboard.svelte.js";
-	import { sharesEnabled } from "$lib/stores/sharesEnabled.svelte.js";
-	import { versioningEnabled } from "$lib/stores/versioningEnabled.svelte.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
-	import { getDownloadUrl, getZipDownloadUrl } from "$lib/api/files.js";
+	import * as ContextMenu from "#lib/components/ui/context-menu/index.js";
+	import { selection } from "#lib/stores/selection.svelte.js";
+	import { clipboard } from "#lib/stores/clipboard.svelte.js";
+	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
+	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
+	import { getDownloadUrl, getZipDownloadUrl } from "#lib/api/files.js";
 	import EyeIcon from "@lucide/svelte/icons/eye";
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import CopyIcon from "@lucide/svelte/icons/copy";

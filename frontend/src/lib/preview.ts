@@ -1,5 +1,5 @@
-import type { FileInfo } from "$lib/types";
-import { encodeFilePath } from "$lib/utils";
+import type { FileInfo } from "#lib/types.ts";
+import { encodeFilePath } from "#lib/utils.ts";
 
 export type PreviewType = "text" | "markdown" | "image" | "video" | "audio" | "pdf";
 

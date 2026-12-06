@@ -6,21 +6,21 @@
 		updateSettings,
 		changePassword,
 		type SettingsMeta,
-	} from "$lib/api/settings";
-	import { shareCount } from "$lib/api/shares";
-	import { versionCount } from "$lib/api/versions";
-	import { listTokens, revokeToken } from "$lib/api/tokens";
-	import { sharesEnabled } from "$lib/stores/sharesEnabled.svelte.js";
-	import { trashEnabled } from "$lib/stores/trashEnabled.svelte.js";
-	import { versioningEnabled } from "$lib/stores/versioningEnabled.svelte.js";
-	import { Switch } from "$lib/components/ui/switch/index.js";
-	import { Input } from "$lib/components/ui/input/index.js";
-	import { Label } from "$lib/components/ui/label/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import * as Select from "$lib/components/ui/select/index.js";
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
-	import TokenCreateDialog from "$lib/components/dialogs/TokenCreateDialog.svelte";
-	import type { PersonalAccessToken, TokenScope } from "$lib/types.js";
+	} from "#lib/api/settings.ts";
+	import { shareCount } from "#lib/api/shares.ts";
+	import { versionCount } from "#lib/api/versions.ts";
+	import { listTokens, revokeToken } from "#lib/api/tokens.ts";
+	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
+	import { trashEnabled } from "#lib/stores/trashEnabled.svelte.js";
+	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
+	import { Switch } from "#lib/components/ui/switch/index.js";
+	import { Input } from "#lib/components/ui/input/index.js";
+	import { Label } from "#lib/components/ui/label/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import * as Select from "#lib/components/ui/select/index.js";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import TokenCreateDialog from "#lib/components/dialogs/TokenCreateDialog.svelte";
+	import type { PersonalAccessToken, TokenScope } from "#lib/types.js";
 	import HistoryIcon from "@lucide/svelte/icons/history";
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import Link2Icon from "@lucide/svelte/icons/link-2";
@@ -34,10 +34,10 @@
 	import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
 	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
 	import type { Snippet } from "svelte";
-	import { changes } from "$lib/changes";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
-	import LoadingState from "$lib/components/LoadingState.svelte";
-	import { formatAbsoluteDate } from "$lib/utils/format.js";
+	import { changes } from "#lib/changes.ts";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
+	import LoadingState from "#lib/components/LoadingState.svelte";
+	import { formatAbsoluteDate } from "#lib/utils/format.js";
 
 	type IconComponent = typeof HistoryIcon;
 

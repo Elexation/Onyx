@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { getPreviewUrl } from "$lib/preview.js";
-	import type { FileInfo } from "$lib/types";
-	import { Button } from "$lib/components/ui/button/index.js";
+	import { getPreviewUrl } from "#lib/preview.js";
+	import type { FileInfo } from "#lib/types.ts";
+	import { Button } from "#lib/components/ui/button/index.js";
 
 	let {
 		file,

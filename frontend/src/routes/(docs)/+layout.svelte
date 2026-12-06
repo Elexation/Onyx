@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { page } from "$app/state";
 	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
-	import BrandMark from "$lib/components/BrandMark.svelte";
-	import HeaderShell from "$lib/components/HeaderShell.svelte";
-	import DocsToc from "$lib/components/DocsToc.svelte";
-	import { docsDrawer } from "$lib/stores/docsDrawer.svelte.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
+	import BrandMark from "#lib/components/BrandMark.svelte";
+	import HeaderShell from "#lib/components/HeaderShell.svelte";
+	import DocsToc from "#lib/components/DocsToc.svelte";
+	import { docsDrawer } from "#lib/stores/docsDrawer.svelte.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
 
 	let { children } = $props();
 

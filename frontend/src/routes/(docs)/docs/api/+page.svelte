@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { docsDrawer } from "$lib/stores/docsDrawer.svelte.js";
-	import { scopeColors } from "$lib/docs/api-sections.js";
+	import { docsDrawer } from "#lib/stores/docsDrawer.svelte.js";
+	import { scopeColors } from "#lib/docs/api-sections.js";
 	import BookOpenIcon from "@lucide/svelte/icons/book-open";
 	import CopyIcon from "@lucide/svelte/icons/copy";
 	import CheckIcon from "@lucide/svelte/icons/check";
-	import { copyToClipboard as copyText } from "$lib/utils/clipboard.js";
+	import { copyToClipboard as copyText } from "#lib/utils/clipboard.js";
 
 	let copiedId = $state<string | null>(null);
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;

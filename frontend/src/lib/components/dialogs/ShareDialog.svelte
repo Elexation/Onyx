@@ -1,20 +1,20 @@
 <script lang="ts">
-	import * as Dialog from "$lib/components/ui/dialog/index.js";
-	import * as Select from "$lib/components/ui/select/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { Input } from "$lib/components/ui/input/index.js";
-	import { Label } from "$lib/components/ui/label/index.js";
-	import { Switch } from "$lib/components/ui/switch/index.js";
-	import { createShare, getShareByPath, deleteShare } from "$lib/api/shares.js";
-	import { sharedPaths } from "$lib/stores/sharedPaths.svelte.js";
+	import * as Dialog from "#lib/components/ui/dialog/index.js";
+	import * as Select from "#lib/components/ui/select/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { Input } from "#lib/components/ui/input/index.js";
+	import { Label } from "#lib/components/ui/label/index.js";
+	import { Switch } from "#lib/components/ui/switch/index.js";
+	import { createShare, getShareByPath, deleteShare } from "#lib/api/shares.js";
+	import { sharedPaths } from "#lib/stores/sharedPaths.svelte.js";
 	import { toast } from "svelte-sonner";
 	import CheckIcon from "@lucide/svelte/icons/check";
 	import CopyIcon from "@lucide/svelte/icons/copy";
 	import LinkIcon from "@lucide/svelte/icons/link";
-	import LoadingState from "$lib/components/LoadingState.svelte";
-	import type { ShareLink } from "$lib/types.js";
-	import { copyToClipboard } from "$lib/utils/clipboard.js";
-	import { formatAbsoluteDateTime, formatRemainingLong } from "$lib/utils/format.js";
+	import LoadingState from "#lib/components/LoadingState.svelte";
+	import type { ShareLink } from "#lib/types.js";
+	import { copyToClipboard } from "#lib/utils/clipboard.js";
+	import { formatAbsoluteDateTime, formatRemainingLong } from "#lib/utils/format.js";
 
 	let {
 		open = $bindable(false),

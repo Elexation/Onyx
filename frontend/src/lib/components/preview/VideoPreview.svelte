@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { getPreviewUrl } from "$lib/preview.js";
-	import { encodeFilePath } from "$lib/utils";
-	import { formatMediaTime } from "$lib/utils/format.js";
-	import { fetchProbeInfo, canPlayNative, canSetMediaVolume, type ProbeInfo } from "$lib/media/capabilities";
-	import { getSettings } from "$lib/api/settings";
-	import type { FileInfo } from "$lib/types";
-	import type { HlsHandle, HlsLevel } from "$lib/media/hls";
-	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+	import { getPreviewUrl } from "#lib/preview.js";
+	import { encodeFilePath } from "#lib/utils.ts";
+	import { formatMediaTime } from "#lib/utils/format.js";
+	import { fetchProbeInfo, canPlayNative, canSetMediaVolume, type ProbeInfo } from "#lib/media/capabilities.ts";
+	import { getSettings } from "#lib/api/settings.ts";
+	import type { FileInfo } from "#lib/types.ts";
+	import type { HlsHandle, HlsLevel } from "#lib/media/hls.ts";
+	import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.js";
 	import PlayIcon from "@lucide/svelte/icons/play";
 	import PauseIcon from "@lucide/svelte/icons/pause";
 	import Volume2Icon from "@lucide/svelte/icons/volume-2";
@@ -21,7 +21,7 @@
 	import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
 	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
 	import { fade } from "svelte/transition";
-	import { Button } from "$lib/components/ui/button/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
 	import "./media-controls.css";
 
 	let { file, onclose, ondownload, url, streamBase, portalTarget }: { file: FileInfo; onclose: () => void; ondownload?: () => void; url?: string; streamBase?: string; portalTarget?: HTMLElement | null } = $props();
@@ -688,7 +688,7 @@
 		let cancelled = false;
 
 		(async () => {
-			const { createHlsPlayer, isHlsSupported, canPlayHlsNatively } = await import("$lib/media/hls");
+			const { createHlsPlayer, isHlsSupported, canPlayHlsNatively } = await import("#lib/media/hls.ts");
 			if (cancelled) return;
 			if (isHlsSupported()) {
 				const handle = createHlsPlayer(el, masterUrl);

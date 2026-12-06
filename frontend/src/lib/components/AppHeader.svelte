@@ -5,8 +5,8 @@
 	import SearchBar from "./SearchBar.svelte";
 	import BrandMark from "./BrandMark.svelte";
 	import UserChip from "./UserChip.svelte";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
 
 	interface Props {
 		drawerOpen?: boolean;

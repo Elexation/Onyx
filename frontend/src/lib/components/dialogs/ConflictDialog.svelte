@@ -12,11 +12,11 @@
 </script>
 
 <script lang="ts">
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { Checkbox } from "$lib/components/ui/checkbox/index.js";
-	import FileIcon from "$lib/components/FileIcon.svelte";
-	import { formatFileSize, formatDate } from "$lib/utils/format";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { Checkbox } from "#lib/components/ui/checkbox/index.js";
+	import FileIcon from "#lib/components/FileIcon.svelte";
+	import { formatFileSize, formatDate } from "#lib/utils/format.ts";
 
 	type Resolution = "replace" | "keepBoth" | "skip";
 

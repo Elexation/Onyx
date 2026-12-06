@@ -1,12 +1,12 @@
 <script lang="ts">
-	import * as Dialog from "$lib/components/ui/dialog/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
+	import * as Dialog from "#lib/components/ui/dialog/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
 	import { toast } from "svelte-sonner";
-	import { listVersions, restoreVersion, deleteVersion } from "$lib/api/versions.js";
-	import { formatFileSize, formatDate } from "$lib/utils/format.js";
-	import LoadingState from "$lib/components/LoadingState.svelte";
-	import type { FileVersion } from "$lib/types";
-	import { versioningEnabled } from "$lib/stores/versioningEnabled.svelte.js";
+	import { listVersions, restoreVersion, deleteVersion } from "#lib/api/versions.js";
+	import { formatFileSize, formatDate } from "#lib/utils/format.js";
+	import LoadingState from "#lib/components/LoadingState.svelte";
+	import type { FileVersion } from "#lib/types.ts";
+	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
 
 	let {
 		open = $bindable(false),

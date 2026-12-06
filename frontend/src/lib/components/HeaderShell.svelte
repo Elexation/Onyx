@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
 	import MenuIcon from "@lucide/svelte/icons/menu";
-	import { Button } from "$lib/components/ui/button/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
 
 	interface Props {
 		hamburgerOpen?: boolean;

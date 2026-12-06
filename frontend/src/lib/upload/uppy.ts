@@ -1,7 +1,7 @@
 import type Uppy from "@uppy/core";
 import { toast } from "svelte-sonner";
-import { uploadState } from "$lib/stores/upload.svelte.js";
-import { getCsrfToken } from "$lib/api";
+import { uploadState } from "#lib/stores/upload.svelte.js";
+import { getCsrfToken } from "#lib/api.ts";
 
 let instance: Uppy | null = null;
 let emaFilterFn: ((newValue: number, oldValue: number, halfLife: number, dt: number) => number) | null = null;

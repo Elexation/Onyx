@@ -1,5 +1,5 @@
-import { request } from "$lib/api";
-import { inBatches } from "$lib/api/files";
+import { request } from "#lib/api.ts";
+import { inBatches } from "#lib/api/files.ts";
 
 export type ConflictInfo = {
 	path: string;

@@ -1,8 +1,8 @@
 <script lang="ts">
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
 	import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
-	import { formatFileSize } from "$lib/utils/format";
+	import { formatFileSize } from "#lib/utils/format.ts";
 	import DialogCallout from "./DialogCallout.svelte";
 
 	let {

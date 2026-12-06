@@ -22,7 +22,7 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
 	import type { Snippet } from "svelte";
-	import { encodeFilePath } from "$lib/utils";
+	import { encodeFilePath } from "#lib/utils.ts";
 
 	let {
 		path,

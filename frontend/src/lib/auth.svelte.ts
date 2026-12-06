@@ -55,5 +55,5 @@ export async function logout(): Promise<void> {
 	}
 	auth.authenticated = false;
 	setCsrfToken("");
-	await goto("/login", { replaceState: true });
+	await goto("/login", { replace: true });
 }

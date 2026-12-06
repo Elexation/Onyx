@@ -1,9 +1,9 @@
 <script lang="ts">
-	import type { FileInfo } from "$lib/types";
+	import type { FileInfo } from "#lib/types.ts";
 	import VirtualGrid from "./VirtualGrid.svelte";
 	import FileCard from "./FileCard.svelte";
 	import EmptyState from "./EmptyState.svelte";
-	import { setupMarquee } from "$lib/actions/marquee.js";
+	import { setupMarquee } from "#lib/actions/marquee.js";
 
 	let {
 		items,

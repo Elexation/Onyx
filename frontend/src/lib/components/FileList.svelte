@@ -1,27 +1,27 @@
 <script lang="ts">
-	import type { FileInfo } from "$lib/types";
-	import { formatFileSize, formatDate, formatRelativeShort } from "$lib/utils/format.js";
-	import { preferences } from "$lib/stores/preferences.svelte.js";
-	import { selection } from "$lib/stores/selection.svelte.js";
-	import { clipboard } from "$lib/stores/clipboard.svelte.js";
+	import type { FileInfo } from "#lib/types.ts";
+	import { formatFileSize, formatDate, formatRelativeShort } from "#lib/utils/format.js";
+	import { preferences } from "#lib/stores/preferences.svelte.js";
+	import { selection } from "#lib/stores/selection.svelte.js";
+	import { clipboard } from "#lib/stores/clipboard.svelte.js";
 	import ArrowUpIcon from "@lucide/svelte/icons/arrow-up";
 	import ArrowDownIcon from "@lucide/svelte/icons/arrow-down";
 	import Link2Icon from "@lucide/svelte/icons/link-2";
 	import MoreVerticalIcon from "@lucide/svelte/icons/more-vertical";
 	import CheckIcon from "@lucide/svelte/icons/check";
-	import { sharedPaths } from "$lib/stores/sharedPaths.svelte.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
-	import type { SortField } from "$lib/stores/preferences.svelte.js";
+	import { sharedPaths } from "#lib/stores/sharedPaths.svelte.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
+	import type { SortField } from "#lib/stores/preferences.svelte.js";
 	import FileIcon from "./FileIcon.svelte";
 	import ThumbnailImage from "./ThumbnailImage.svelte";
 	import FileContextMenu from "./FileContextMenu.svelte";
 	import FileDropdownMenu from "./FileDropdownMenu.svelte";
 	import VirtualList from "./VirtualList.svelte";
 	import EmptyState from "./EmptyState.svelte";
-	import { longpress } from "$lib/actions/longpress.js";
-	import { draggable } from "$lib/actions/draggable.js";
-	import { droppable } from "$lib/actions/droppable.js";
-	import { setupMarquee } from "$lib/actions/marquee.js";
+	import { longpress } from "#lib/actions/longpress.js";
+	import { draggable } from "#lib/actions/draggable.js";
+	import { droppable } from "#lib/actions/droppable.js";
+	import { setupMarquee } from "#lib/actions/marquee.js";
 	import ListCard from "./ListCard.svelte";
 
 	let {

@@ -8,13 +8,13 @@
 </script>
 
 <script lang="ts">
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { Checkbox } from "$lib/components/ui/checkbox/index.js";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { Checkbox } from "#lib/components/ui/checkbox/index.js";
 	import FolderIcon from "@lucide/svelte/icons/folder";
 	import FileIcon from "@lucide/svelte/icons/file";
-	import { formatDate, formatFileSize } from "$lib/utils/format";
-	import { versioningEnabled } from "$lib/stores/versioningEnabled.svelte.js";
+	import { formatDate, formatFileSize } from "#lib/utils/format.ts";
+	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
 	import DialogCallout from "./DialogCallout.svelte";
 
 	let {

@@ -1,15 +1,15 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import { page } from "$app/state";
-	import AppHeader from "$lib/components/AppHeader.svelte";
-	import Sidebar from "$lib/components/Sidebar.svelte";
-	import MobileDrawer from "$lib/components/MobileDrawer.svelte";
-	import UploadPanel from "$lib/components/UploadPanel.svelte";
-	import AudioDock from "$lib/components/AudioDock.svelte";
-	import { Toaster } from "$lib/components/ui/sonner/index.js";
-	import { changes } from "$lib/changes";
-	import { audioPlayer } from "$lib/stores/audioPlayer.svelte.js";
-	import { uploadState } from "$lib/stores/upload.svelte.js";
+	import AppHeader from "#lib/components/AppHeader.svelte";
+	import Sidebar from "#lib/components/Sidebar.svelte";
+	import MobileDrawer from "#lib/components/MobileDrawer.svelte";
+	import UploadPanel from "#lib/components/UploadPanel.svelte";
+	import AudioDock from "#lib/components/AudioDock.svelte";
+	import { Toaster } from "#lib/components/ui/sonner/index.js";
+	import { changes } from "#lib/changes.ts";
+	import { audioPlayer } from "#lib/stores/audioPlayer.svelte.js";
+	import { uploadState } from "#lib/stores/upload.svelte.js";
 
 	let { children } = $props();
 	let drawerOpen = $state(false);

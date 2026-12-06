@@ -1,5 +1,5 @@
-import { listShares } from "$lib/api/shares.js";
-import { changes } from "$lib/changes";
+import { listShares } from "#lib/api/shares.js";
+import { changes } from "#lib/changes.ts";
 
 let paths = $state<Set<string>>(new Set());
 

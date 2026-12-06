@@ -1,22 +1,22 @@
 <script lang="ts">
 	import { page } from "$app/state";
-	import * as Card from "$lib/components/ui/card/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { Input } from "$lib/components/ui/input/index.js";
-	import { Label } from "$lib/components/ui/label/index.js";
-	import { Toaster } from "$lib/components/ui/sonner/index.js";
-	import FileIcon from "$lib/components/FileIcon.svelte";
-	import ShareHeader from "$lib/components/share/ShareHeader.svelte";
+	import * as Card from "#lib/components/ui/card/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { Input } from "#lib/components/ui/input/index.js";
+	import { Label } from "#lib/components/ui/label/index.js";
+	import { Toaster } from "#lib/components/ui/sonner/index.js";
+	import FileIcon from "#lib/components/FileIcon.svelte";
+	import ShareHeader from "#lib/components/share/ShareHeader.svelte";
 	import DownloadIcon from "@lucide/svelte/icons/download";
 	import LockIcon from "@lucide/svelte/icons/lock";
 	import EyeIcon from "@lucide/svelte/icons/eye";
 	import FolderIcon from "@lucide/svelte/icons/folder";
-	import type { FileInfo } from "$lib/types.js";
-	import { canPreview } from "$lib/preview.js";
-	import { encodeFilePath } from "$lib/utils";
-	import { formatFileSize } from "$lib/utils/format.js";
-	import PreviewModal from "$lib/components/preview/PreviewModal.svelte";
-	import EmptyState from "$lib/components/EmptyState.svelte";
+	import type { FileInfo } from "#lib/types.js";
+	import { canPreview } from "#lib/preview.js";
+	import { encodeFilePath } from "#lib/utils.ts";
+	import { formatFileSize } from "#lib/utils/format.js";
+	import PreviewModal from "#lib/components/preview/PreviewModal.svelte";
+	import EmptyState from "#lib/components/EmptyState.svelte";
 
 	const token = $derived(page.params.token);
 	const safeToken = $derived(encodeURIComponent(token ?? ""));

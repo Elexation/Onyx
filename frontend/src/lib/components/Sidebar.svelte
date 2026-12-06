@@ -5,10 +5,10 @@
 	import LinkIcon from "@lucide/svelte/icons/link";
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import SettingsIcon from "@lucide/svelte/icons/settings";
-	import { trashCount } from "$lib/stores/trashCount.svelte.js";
-	import { sharesEnabled } from "$lib/stores/sharesEnabled.svelte.js";
-	import { trashEnabled } from "$lib/stores/trashEnabled.svelte.js";
-	import { versioningEnabled } from "$lib/stores/versioningEnabled.svelte.js";
+	import { trashCount } from "#lib/stores/trashCount.svelte.js";
+	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
+	import { trashEnabled } from "#lib/stores/trashEnabled.svelte.js";
+	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
 	import StorageMeter from "./StorageMeter.svelte";
 
 	interface Props {

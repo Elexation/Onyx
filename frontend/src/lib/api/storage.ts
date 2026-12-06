@@ -1,4 +1,4 @@
-import { request } from "$lib/api";
+import { request } from "#lib/api.ts";
 
 export type StorageUsage = { used: number; total: number };
 

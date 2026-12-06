@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount, tick } from "svelte";
-	import { docsDrawer } from "$lib/stores/docsDrawer.svelte.js";
-	import { allSections, scopeColors } from "$lib/docs/api-sections.js";
-	import MobileDrawer from "$lib/components/MobileDrawer.svelte";
+	import { docsDrawer } from "#lib/stores/docsDrawer.svelte.js";
+	import { allSections, scopeColors } from "#lib/docs/api-sections.js";
+	import MobileDrawer from "#lib/components/MobileDrawer.svelte";
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
 	import SearchIcon from "@lucide/svelte/icons/search";
 	import XIcon from "@lucide/svelte/icons/x";

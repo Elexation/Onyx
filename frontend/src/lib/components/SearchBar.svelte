@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { goto } from "$app/navigation";
-	import { search, type SearchResponse } from "$lib/api/search.js";
-	import type { SearchResult } from "$lib/types";
+	import { search, type SearchResponse } from "#lib/api/search.js";
+	import type { SearchResult } from "#lib/types.ts";
 	import FileIcon from "./FileIcon.svelte";
-	import { filesRoute } from "$lib/utils";
+	import { filesRoute } from "#lib/utils.ts";
 	import SearchIcon from "@lucide/svelte/icons/search";
 
 	let {

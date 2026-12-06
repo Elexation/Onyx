@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { uploadState } from "$lib/stores/upload.svelte.js";
-	import { cancelUpload, cancelGroup, cancelAll, retryUpload } from "$lib/upload/uppy.js";
-	import { Button } from "$lib/components/ui/button/index.js";
+	import { uploadState } from "#lib/stores/upload.svelte.js";
+	import { cancelUpload, cancelGroup, cancelAll, retryUpload } from "#lib/upload/uppy.js";
+	import { Button } from "#lib/components/ui/button/index.js";
 	import XIcon from "@lucide/svelte/icons/x";
 	import ChevronUpIcon from "@lucide/svelte/icons/chevron-up";
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
@@ -9,8 +9,8 @@
 	import CheckIcon from "@lucide/svelte/icons/check";
 	import AlertCircleIcon from "@lucide/svelte/icons/alert-circle";
 	import FolderIcon from "@lucide/svelte/icons/folder";
-	import CancelUploadDialog from "$lib/components/dialogs/CancelUploadDialog.svelte";
-	import { formatFileSize } from "$lib/utils/format";
+	import CancelUploadDialog from "#lib/components/dialogs/CancelUploadDialog.svelte";
+	import { formatFileSize } from "#lib/utils/format.ts";
 
 	interface DisplayEntry {
 		type: "file" | "directory";

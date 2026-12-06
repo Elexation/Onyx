@@ -1,4 +1,4 @@
-import { getSettings } from "$lib/api/settings.js";
+import { getSettings } from "#lib/api/settings.js";
 
 let enabled = $state(true);
 let maxFileSize = $state(0);

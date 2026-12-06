@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getPreviewUrl } from "$lib/preview.js";
+	import { getPreviewUrl } from "#lib/preview.js";
 	import { bundledLanguages, bundledThemes } from "shiki";
 	import { createBundledHighlighter, createSingletonShorthands } from "shiki/core";
 	import { createJavaScriptRegexEngine } from "shiki/engine/javascript";

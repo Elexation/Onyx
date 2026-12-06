@@ -1,10 +1,10 @@
 <script lang="ts">
-	import type { FileInfo } from "$lib/types";
-	import { getPreviewType, isPreviewTooLarge, getPreviewUrl } from "$lib/preview.js";
-	import { getDownloadUrl } from "$lib/api/files.js";
-	import { formatFileSize } from "$lib/utils/format.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
+	import type { FileInfo } from "#lib/types.ts";
+	import { getPreviewType, isPreviewTooLarge, getPreviewUrl } from "#lib/preview.js";
+	import { getDownloadUrl } from "#lib/api/files.js";
+	import { formatFileSize } from "#lib/utils/format.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
 	import XIcon from "@lucide/svelte/icons/x";
 	import DownloadIcon from "@lucide/svelte/icons/download";
 

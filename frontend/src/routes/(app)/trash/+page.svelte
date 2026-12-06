@@ -9,27 +9,27 @@
 		checkRestoreConflicts,
 		type RestoreStrategy,
 		type RestoreConflictItem,
-	} from "$lib/api/trash.js";
-	import { getSettings } from "$lib/api/settings.js";
-	import { formatFileSize, formatDate, parseDurationHours } from "$lib/utils/format.js";
-	import { basename, dirname } from "$lib/utils.js";
-	import type { TrashItem } from "$lib/types";
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
-	import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import FileIcon from "$lib/components/FileIcon.svelte";
-	import ConflictDialog, { type ConflictPair } from "$lib/components/dialogs/ConflictDialog.svelte";
-	import { trashCount } from "$lib/stores/trashCount.svelte.js";
-	import { trashEnabled } from "$lib/stores/trashEnabled.svelte.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
+	} from "#lib/api/trash.js";
+	import { getSettings } from "#lib/api/settings.js";
+	import { formatFileSize, formatDate, parseDurationHours } from "#lib/utils/format.js";
+	import { basename, dirname } from "#lib/utils.js";
+	import type { TrashItem } from "#lib/types.ts";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import * as ContextMenu from "#lib/components/ui/context-menu/index.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import FileIcon from "#lib/components/FileIcon.svelte";
+	import ConflictDialog, { type ConflictPair } from "#lib/components/dialogs/ConflictDialog.svelte";
+	import { trashCount } from "#lib/stores/trashCount.svelte.js";
+	import { trashEnabled } from "#lib/stores/trashEnabled.svelte.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
 	import InfoIcon from "@lucide/svelte/icons/info";
-	import { changes } from "$lib/changes";
-	import LoadingState from "$lib/components/LoadingState.svelte";
-	import EmptyState from "$lib/components/EmptyState.svelte";
-	import PageHeader from "$lib/components/PageHeader.svelte";
-	import ListCard from "$lib/components/ListCard.svelte";
+	import { changes } from "#lib/changes.ts";
+	import LoadingState from "#lib/components/LoadingState.svelte";
+	import EmptyState from "#lib/components/EmptyState.svelte";
+	import PageHeader from "#lib/components/PageHeader.svelte";
+	import ListCard from "#lib/components/ListCard.svelte";
 
 	let items = $state<TrashItem[]>([]);
 	let loading = $state(true);

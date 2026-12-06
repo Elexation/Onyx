@@ -1,8 +1,8 @@
 <script lang="ts">
 	import HardDriveIcon from "@lucide/svelte/icons/hard-drive";
 	import { onMount } from "svelte";
-	import { getStorageUsage } from "$lib/api/storage.js";
-	import { formatFileSize } from "$lib/utils/format.js";
+	import { getStorageUsage } from "#lib/api/storage.js";
+	import { formatFileSize } from "#lib/utils/format.js";
 
 	let hostname = $state("·");
 	let used = $state<number | null>(null);

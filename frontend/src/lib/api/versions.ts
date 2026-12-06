@@ -1,5 +1,5 @@
-import { request } from "$lib/api";
-import type { FileVersion } from "$lib/types";
+import { request } from "#lib/api.ts";
+import type { FileVersion } from "#lib/types.ts";
 
 export async function listVersions(path: string): Promise<{ items: FileVersion[] }> {
 	const qs = new URLSearchParams({ path });

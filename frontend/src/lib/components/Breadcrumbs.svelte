@@ -1,8 +1,8 @@
 <script lang="ts">
 	import HomeIcon from "@lucide/svelte/icons/home";
 	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
-	import { droppable } from "$lib/actions/droppable.js";
-	import { filesRoute } from "$lib/utils";
+	import { droppable } from "#lib/actions/droppable.js";
+	import { filesRoute } from "#lib/utils.ts";
 
 	let {
 		path = "",

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getPreviewUrl } from "$lib/preview.js";
+	import { getPreviewUrl } from "#lib/preview.js";
 	import { marked } from "marked";
 	import DOMPurify from "dompurify";
 

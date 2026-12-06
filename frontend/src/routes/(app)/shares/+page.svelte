@@ -1,24 +1,24 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import { toast } from "svelte-sonner";
-	import { listShares, deleteShare } from "$lib/api/shares.js";
-	import { sharesEnabled } from "$lib/stores/sharesEnabled.svelte.js";
-	import { sharedPaths } from "$lib/stores/sharedPaths.svelte.js";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
+	import { listShares, deleteShare } from "#lib/api/shares.js";
+	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
+	import { sharedPaths } from "#lib/stores/sharedPaths.svelte.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
 	import LinkIcon from "@lucide/svelte/icons/link";
 	import Link2OffIcon from "@lucide/svelte/icons/link-2-off";
 	import XIcon from "@lucide/svelte/icons/x";
 	import LockIcon from "@lucide/svelte/icons/lock";
-	import FileIcon from "$lib/components/FileIcon.svelte";
-	import type { ShareLink } from "$lib/types.js";
-	import { changes } from "$lib/changes";
-	import LoadingState from "$lib/components/LoadingState.svelte";
-	import EmptyState from "$lib/components/EmptyState.svelte";
-	import PageHeader from "$lib/components/PageHeader.svelte";
-	import ListCard from "$lib/components/ListCard.svelte";
-	import { basename, dirname } from "$lib/utils.js";
-	import { formatRemainingShort } from "$lib/utils/format.js";
+	import FileIcon from "#lib/components/FileIcon.svelte";
+	import type { ShareLink } from "#lib/types.js";
+	import { changes } from "#lib/changes.ts";
+	import LoadingState from "#lib/components/LoadingState.svelte";
+	import EmptyState from "#lib/components/EmptyState.svelte";
+	import PageHeader from "#lib/components/PageHeader.svelte";
+	import ListCard from "#lib/components/ListCard.svelte";
+	import { basename, dirname } from "#lib/utils.js";
+	import { formatRemainingShort } from "#lib/utils/format.js";
 
 	let shares = $state<ShareLink[]>([]);
 	let loading = $state(true);

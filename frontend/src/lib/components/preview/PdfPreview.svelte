@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
-	import { getPreviewUrl } from "$lib/preview.js";
+	import { getPreviewUrl } from "#lib/preview.js";
 	import * as pdfjsLib from "pdfjs-dist";
 	import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 	import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
@@ -10,8 +10,8 @@
 
 	import DownloadIcon from "@lucide/svelte/icons/download";
 	import XIcon from "@lucide/svelte/icons/x";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import { viewport } from "$lib/stores/viewport.svelte.js";
+	import { Button } from "#lib/components/ui/button/index.js";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
 
 	pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -401,7 +401,7 @@
 
 		loadingTask.promise
 			.then(async (doc) => {
-				if (cancelled) { doc.destroy(); return; }
+				if (cancelled) { doc.loadingTask.destroy(); return; }
 				pdfDoc = doc;
 				totalPages = doc.numPages;
 				currentPage = 1;
@@ -451,7 +451,7 @@
 			}
 			for (const task of renderTasks.values()) task.cancel();
 			renderTasks.clear();
-			if (pdfDoc) pdfDoc.destroy();
+			if (pdfDoc) pdfDoc.loadingTask.destroy();
 		};
 	});
 

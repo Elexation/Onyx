@@ -1,4 +1,4 @@
-import { encodeFilePath } from "$lib/utils";
+import { encodeFilePath } from "#lib/utils.ts";
 
 export type ProbeInfo = {
 	codec: string;

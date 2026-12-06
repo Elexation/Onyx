@@ -1,5 +1,5 @@
-import { request } from "$lib/api.js";
-import type { ShareLink } from "$lib/types.js";
+import { request } from "#lib/api.js";
+import type { ShareLink } from "#lib/types.js";
 
 export interface CreateShareRequest {
 	path: string;

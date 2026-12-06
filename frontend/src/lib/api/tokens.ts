@@ -1,5 +1,5 @@
-import { request } from "$lib/api.js";
-import type { PersonalAccessToken, TokenScope } from "$lib/types.js";
+import { request } from "#lib/api.js";
+import type { PersonalAccessToken, TokenScope } from "#lib/types.js";
 
 export interface CreateTokenRequest {
 	name: string;

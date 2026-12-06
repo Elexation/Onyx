@@ -1,4 +1,4 @@
-import { request, setCsrfToken } from "$lib/api";
+import { request, setCsrfToken } from "#lib/api.ts";
 
 export type SettingsMeta = {
 	envOverrides: Record<string, string>;

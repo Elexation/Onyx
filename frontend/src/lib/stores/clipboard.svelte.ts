@@ -1,5 +1,5 @@
-import { move, copy } from "$lib/api/files.js";
-import type { BatchResult } from "$lib/api/files.js";
+import { move, copy } from "#lib/api/files.js";
+import type { BatchResult } from "#lib/api/files.js";
 
 export type ClipboardMode = "copy" | "cut";
 

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { untrack } from "svelte";
-	import { audioPlayer } from "$lib/stores/audioPlayer.svelte.js";
-	import { canSetMediaVolume } from "$lib/media/capabilities";
-	import { formatMediaTime } from "$lib/utils/format.js";
+	import { audioPlayer } from "#lib/stores/audioPlayer.svelte.js";
+	import { canSetMediaVolume } from "#lib/media/capabilities.ts";
+	import { formatMediaTime } from "#lib/utils/format.js";
 	import PlayIcon from "@lucide/svelte/icons/play";
 	import PauseIcon from "@lucide/svelte/icons/pause";
 	import Volume2Icon from "@lucide/svelte/icons/volume-2";

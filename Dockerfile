@@ -1,4 +1,4 @@
-FROM node:22-alpine AS frontend
+FROM node:22.24.0-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS frontend
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json* frontend/.npmrc ./
 RUN npm ci
@@ -15,7 +15,7 @@ COPY --from=frontend /app/frontend/build ./web/build
 COPY --from=frontend /app/web/csp_hash.go ./web/csp_hash.go
 RUN CGO_ENABLED=0 go build -o /onyx ./cmd/server
 
-FROM debian:trixie-slim
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN sed -i 's/Components: main/Components: main non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources && \
 	apt-get update && apt-get install -y --no-install-recommends \
 	ffmpeg \

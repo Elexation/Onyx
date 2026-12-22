@@ -281,7 +281,10 @@ func (s *LocalStorage) copyOne(src, dst string) error {
 // copyFile streams a single file from src to dst via WriteFile, keeping
 // the atomic temp+rename write invariant.
 func (s *LocalStorage) copyFile(src, dst string, mode os.FileMode) error {
-	if mode&os.ModeSymlink != 0 {
+	if s.isLink(src, mode) {
+		if mode&os.ModeIrregular != 0 {
+			return copyJunction(filepath.Join(s.dataPath, src), filepath.Join(s.dataPath, dst))
+		}
 		// Keep links to folders, and links the root can't follow, as links
 		if info, err := s.root.Stat(src); err != nil || info.IsDir() {
 			target, err := s.root.Readlink(src)

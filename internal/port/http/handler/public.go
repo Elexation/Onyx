@@ -552,10 +552,14 @@ func (h *PublicHandler) writeShareInfo(w http.ResponseWriter, link *domain.Share
 			return
 		}
 		shareBase := strings.TrimSuffix(link.FilePath, "/") + "/"
-		for i := range items {
-			items[i].Path = "/" + strings.TrimPrefix(items[i].Path, shareBase)
+		visible := items[:0]
+		for _, item := range items {
+			item.Path = "/" + strings.TrimPrefix(item.Path, shareBase)
+			if _, ok := h.shareTarget(link, item.Path); ok {
+				visible = append(visible, item)
+			}
 		}
-		resp["items"] = items
+		resp["items"] = visible
 	} else {
 		info, err := h.files.GetFileInfo(link.FilePath)
 		if err == nil {
@@ -680,7 +684,7 @@ func resolveSharePath(link *domain.ShareLink, subPath string) (string, bool) {
 	return filePath, true
 }
 
-// Like resolveSharePath, but checks on-disk names so 8.3 aliases can't reach dotfiles
+// Like resolveSharePath, but also checks the disk: no dotfiles via 8.3 aliases, nothing through links
 func (h *PublicHandler) shareTarget(link *domain.ShareLink, subPath string) (string, bool) {
 	filePath, ok := resolveSharePath(link, subPath)
 	if !ok || !link.IsDir {
@@ -701,7 +705,11 @@ func (h *PublicHandler) shareTarget(link *domain.ShareLink, subPath string) (str
 			return "", false
 		}
 	}
-	return filePath, true
+	linked, err := h.files.HasLink(link.FilePath, filePath)
+	if err != nil {
+		return filePath, errors.Is(err, fs.ErrNotExist)
+	}
+	return filePath, !linked
 }
 
 // rewriteShareHLS rewrites absolute `/api/stream/…` URLs inside an m3u8

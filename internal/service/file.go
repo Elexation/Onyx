@@ -251,6 +251,11 @@ func (s *FileService) LongPath(filePath string) (string, error) {
 	return s.storage.LongPath(filePath)
 }
 
+// HasLink reports whether the way from base down to filePath passes through a link
+func (s *FileService) HasLink(base, filePath string) (bool, error) {
+	return s.storage.HasLink(base, filePath)
+}
+
 // OpenFile returns a reader, mod time, and size for serving a file.
 func (s *FileService) OpenFile(filePath string) (io.ReadSeekCloser, time.Time, int64, error) {
 	return s.storage.Open(filePath)

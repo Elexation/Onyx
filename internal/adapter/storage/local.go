@@ -257,7 +257,7 @@ func (s *LocalStorage) detectFileMIME(filePath, name string) string {
 	return DetectMIME(name, buf[:n])
 }
 
-// WriteZip streams paths as a zip; forShare leaves out dot-named entries and folder links inside folders
+// WriteZip streams paths as a zip; forShare leaves out dot-named entries and links inside folders
 func (s *LocalStorage) WriteZip(w io.Writer, paths []string, forShare bool) error {
 	zw := zip.NewWriter(w)
 	// No deferred Close: it writes the central directory, sealing a partial archive as valid
@@ -342,7 +342,11 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forSha
 		childFs := path.Join(fsPath, entry.Name())
 		childArchive := archivePath + "/" + entry.Name()
 
-		isLink := entry.Type()&fs.ModeSymlink != 0
+		isLink := s.isLink(childFs, entry.Type())
+		// A share must not reach outside itself through a link
+		if isLink && forShare {
+			continue
+		}
 		info, err := entry.Info()
 		if isLink {
 			info, err = s.root.Stat(childFs)
@@ -351,10 +355,6 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forSha
 			return err
 		}
 		if info.IsDir() {
-			// A share must not reach folders outside it through a link
-			if isLink && forShare {
-				continue
-			}
 			if err := s.zipDir(zw, childFs, childArchive, forShare, parents); err != nil {
 				return err
 			}
@@ -366,6 +366,32 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forSha
 	}
 
 	return nil
+}
+
+// isLink reports whether p, with the given mode, is a symlink or a Windows junction
+func (s *LocalStorage) isLink(p string, mode fs.FileMode) bool {
+	if mode&fs.ModeIrregular != 0 {
+		// Junctions read as irregular, but so do cloud placeholder files
+		_, err := s.root.Readlink(p)
+		return err == nil
+	}
+	return mode&fs.ModeSymlink != 0
+}
+
+// HasLink reports whether the way from base down to p passes through a link; base itself may be one
+func (s *LocalStorage) HasLink(base, p string) (bool, error) {
+	cur := cleanPath(base)
+	for _, seg := range strings.Split(strings.TrimPrefix(cleanPath(p), cur+"/"), "/") {
+		cur = path.Join(cur, seg)
+		info, err := s.root.Lstat(cur)
+		if err != nil {
+			return false, err
+		}
+		if s.isLink(cur, info.Mode()) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // cleanPath normalizes a request path for use with os.Root.

@@ -506,3 +506,34 @@ func TestCopyItemRecreatesNestedSymlinks(t *testing.T) {
 		t.Errorf("plain.txt: %q, %v", b, err)
 	}
 }
+
+// A folder can appear at the restore path, and take uploads, while a cross-device copy runs
+func TestCopyIntoPlaceFailureKeepsDestination(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	for p, body := range map[string]string{filepath.Join(src, "a.txt"): "a", filepath.Join(dst, "upload.txt"): "upload"} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := copyIntoPlace(src, dst); err == nil {
+		t.Fatal("copy over a non-empty folder succeeded")
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "upload.txt")); err != nil || string(got) != "upload" {
+		t.Fatalf("upload lost: %q, %v", got, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".onyx-tmp-*")); len(left) != 0 {
+		t.Fatalf("left behind %v", left)
+	}
+
+	free := filepath.Join(dir, "free")
+	if err := copyIntoPlace(src, free); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(free, "a.txt")); err != nil || string(got) != "a" {
+		t.Fatalf("restored file: %q, %v", got, err)
+	}
+}

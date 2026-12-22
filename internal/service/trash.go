@@ -399,8 +399,7 @@ func (s *TrashService) Restore(id, strategy string) (string, error) {
 		if !storage.IsCrossDevice(err) {
 			return "", fmt.Errorf("restore file: %w", err)
 		}
-		if err := copyItem(srcAbs, dstAbs); err != nil {
-			os.RemoveAll(dstAbs)
+		if err := copyIntoPlace(srcAbs, dstAbs); err != nil {
 			return "", fmt.Errorf("restore copy: %w", err)
 		}
 		if err := os.RemoveAll(srcAbs); err != nil {
@@ -609,6 +608,19 @@ func generateID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// copyIntoPlace copies src to a temp name then renames to dst, so a failure never touches dst
+func copyIntoPlace(src, dst string) error {
+	tmp := filepath.Join(filepath.Dir(dst), ".onyx-tmp-"+rand.Text())
+	err := copyItem(src, tmp)
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		os.RemoveAll(tmp)
+	}
+	return err
 }
 
 // copyItem copies src to dst. Symlinks are recreated, never followed, so no outside file is copied in.

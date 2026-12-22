@@ -118,6 +118,7 @@ func main() {
 	versionStore.TestReflink()
 	versionService := service.NewVersionService(versionRepo, versionStore, settingsService, dataDir)
 	versionService.SetEvents(eventStore)
+	versionService.SetPathLocker(fileService.LockPath)
 	fileService.SetVersioning(versionService)
 	trashService.SetVersioning(versionService)
 

@@ -39,6 +39,7 @@ type VersionService struct {
 	settings *SettingsService
 	dataDir  string
 	events   EventRecorder
+	lockPath func(p string) (unlock func())
 }
 
 func NewVersionService(repo VersionRepo, store *storage.VersionStore, settings *SettingsService, dataDir string) *VersionService {
@@ -52,6 +53,11 @@ func NewVersionService(repo VersionRepo, store *storage.VersionStore, settings *
 
 func (s *VersionService) SetEvents(r EventRecorder) {
 	s.events = r
+}
+
+// SetPathLocker shares FileService's finalize lock so restores and uploads to one path serialize
+func (s *VersionService) SetPathLocker(lock func(p string) (unlock func())) {
+	s.lockPath = lock
 }
 
 // CreateVersion stores a version of the file currently at filePath. filePath
@@ -160,6 +166,11 @@ func (s *VersionService) RestoreVersion(id int64) error {
 	}
 	if v == nil {
 		return fmt.Errorf("version not found")
+	}
+
+	// Hold the finalize lock so an upload can't land between the backup and the overwrite
+	if s.lockPath != nil {
+		defer s.lockPath(v.FilePath)()
 	}
 
 	// Back up the current file first; skipped (nil) if missing, too big or unversioned, so the UI confirms

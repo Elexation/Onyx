@@ -69,9 +69,7 @@ func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
-		// Generic 500: wrapped errors include absolute FS paths and OS
-		// errno text we don't want to leak (CLAUDE.md: "writeJSON(500,
-		// err.Error()) leaks service-layer details").
+		// Send fixed text; err holds absolute paths
 		slog.Warn("trash restore failed", "id", id, "strategy", strategy, "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to restore"})
 		return

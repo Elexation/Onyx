@@ -257,8 +257,8 @@ func (s *LocalStorage) detectFileMIME(filePath, name string) string {
 	return DetectMIME(name, buf[:n])
 }
 
-// WriteZip streams paths as a zip; skipHidden leaves out dot-named entries inside folders
-func (s *LocalStorage) WriteZip(w io.Writer, paths []string, skipHidden bool) error {
+// WriteZip streams paths as a zip; forShare leaves out dot-named entries and folder links inside folders
+func (s *LocalStorage) WriteZip(w io.Writer, paths []string, forShare bool) error {
 	zw := zip.NewWriter(w)
 	// No deferred Close: it writes the central directory, sealing a partial archive as valid
 
@@ -271,7 +271,7 @@ func (s *LocalStorage) WriteZip(w io.Writer, paths []string, skipHidden bool) er
 
 		baseName := path.Base(p)
 		if info.IsDir() {
-			if err := s.zipDir(zw, p, baseName, skipHidden); err != nil {
+			if err := s.zipDir(zw, p, baseName, forShare, nil); err != nil {
 				return err
 			}
 		} else {
@@ -307,7 +307,20 @@ func (s *LocalStorage) zipFile(zw *zip.Writer, fsPath, archivePath string, info 
 	return err
 }
 
-func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, skipHidden bool) error {
+// zipDir adds a folder; parents are the folders being zipped above it
+func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forShare bool, parents []fs.FileInfo) error {
+	self, err := s.root.Stat(fsPath)
+	if err != nil {
+		return err
+	}
+	for _, p := range parents {
+		// A link led back up; going in again never ends
+		if os.SameFile(p, self) {
+			return nil
+		}
+	}
+	parents = append(parents, self)
+
 	dir, err := s.root.Open(fsPath)
 	if err != nil {
 		return err
@@ -323,21 +336,29 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, skipHi
 	}
 
 	for _, entry := range entries {
-		if skipHidden && strings.HasPrefix(entry.Name(), ".") {
+		if forShare && strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		childFs := path.Join(fsPath, entry.Name())
 		childArchive := archivePath + "/" + entry.Name()
 
-		if entry.IsDir() {
-			if err := s.zipDir(zw, childFs, childArchive, skipHidden); err != nil {
+		isLink := entry.Type()&fs.ModeSymlink != 0
+		info, err := entry.Info()
+		if isLink {
+			info, err = s.root.Stat(childFs)
+		}
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			// A share must not reach folders outside it through a link
+			if isLink && forShare {
+				continue
+			}
+			if err := s.zipDir(zw, childFs, childArchive, forShare, parents); err != nil {
 				return err
 			}
 		} else {
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
 			if err := s.zipFile(zw, childFs, childArchive, info); err != nil {
 				return err
 			}

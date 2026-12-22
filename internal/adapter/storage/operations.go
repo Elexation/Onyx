@@ -264,15 +264,34 @@ func (s *LocalStorage) copyOne(src, dst string) error {
 		return err
 	}
 
-	if info.IsDir() {
-		return s.copyDir(src, dst)
+	if !info.IsDir() {
+		return s.copyFile(src, dst, info.Mode())
 	}
-	return s.copyFile(src, dst)
+	// Build under a temp name so a failed copy leaves no partial folder
+	tmp := path.Join(path.Dir(dst), ".onyx-tmp-"+cryptorand.Text())
+	if err = s.copyDir(src, tmp); err == nil {
+		err = s.root.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = s.root.RemoveAll(tmp)
+	}
+	return err
 }
 
 // copyFile streams a single file from src to dst via WriteFile, keeping
 // the atomic temp+rename write invariant.
-func (s *LocalStorage) copyFile(src, dst string) error {
+func (s *LocalStorage) copyFile(src, dst string, mode os.FileMode) error {
+	if mode&os.ModeSymlink != 0 {
+		// Keep links to folders, and links the root can't follow, as links
+		if info, err := s.root.Stat(src); err != nil || info.IsDir() {
+			target, err := s.root.Readlink(src)
+			if err != nil {
+				return err
+			}
+			return s.root.Symlink(target, dst)
+		}
+	}
+
 	srcFile, err := s.root.Open(src)
 	if err != nil {
 		return fmt.Errorf("open source: %w", err)
@@ -308,7 +327,7 @@ func (s *LocalStorage) copyDir(src, dst string) error {
 				return err
 			}
 		} else {
-			if err := s.copyFile(srcChild, dstChild); err != nil {
+			if err := s.copyFile(srcChild, dstChild, entry.Type()); err != nil {
 				return err
 			}
 		}

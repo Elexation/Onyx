@@ -283,9 +283,9 @@ func (cw *maxBytesWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *FileService) WriteZip(w io.Writer, paths []string, skipHidden bool) error {
+func (s *FileService) WriteZip(w io.Writer, paths []string, forShare bool) error {
 	cw := &maxBytesWriter{w: w, max: MaxZipBytes}
-	err := s.storage.WriteZip(cw, paths, skipHidden)
+	err := s.storage.WriteZip(cw, paths, forShare)
 	if errors.Is(err, ErrZipSizeExceeded) {
 		slog.Warn("zip aborted: size cap exceeded", "max_bytes", MaxZipBytes, "written", cw.n)
 		return ErrZipSizeExceeded

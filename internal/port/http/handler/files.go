@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Elexation/onyx/internal/adapter/storage"
 	"github.com/Elexation/onyx/internal/domain"
 	"github.com/Elexation/onyx/internal/service"
 )
@@ -243,6 +244,11 @@ func writeFileError(w http.ResponseWriter, err error) {
 
 	if os.IsNotExist(err) {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+
+	if storage.IsInUse(err) {
+		writeJSON(w, http.StatusLocked, map[string]string{"error": "file is in use, try again"})
 		return
 	}
 

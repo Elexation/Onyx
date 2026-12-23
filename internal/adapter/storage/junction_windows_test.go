@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestCopyKeepsJunctions(t *testing.T) {
@@ -86,5 +88,47 @@ func TestWriteZipSkipsJunctions(t *testing.T) {
 	}
 	if want := []string{"src/", "src/a.txt"}; !slices.Equal(names, want) {
 		t.Fatalf("entries %v, want %v", names, want)
+	}
+}
+
+func TestReplaceOpenFileReportsInUse(t *testing.T) {
+	dir := t.TempDir()
+	dst, staged := filepath.Join(dir, "v.mp4"), filepath.Join(t.TempDir(), "staged")
+	for p, body := range map[string]string{dst: "old", staged: "new"} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ls, err := NewLocalStorage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ls.Close() })
+
+	// Opened as ffmpeg does, without delete sharing
+	name, err := windows.UTF16PtrFromString(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.AdoptFile(staged, "/v.mp4"); !IsInUse(err) {
+		t.Errorf("AdoptFile over an open file: %v", err)
+	}
+	if err := ls.Rename("/v.mp4", "w.mp4"); !IsInUse(err) {
+		t.Errorf("Rename of an open file: %v", err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "old" {
+		t.Errorf("old file: %q, %v", got, err)
+	}
+	windows.CloseHandle(h)
+
+	if err := ls.AdoptFile(staged, "/v.mp4"); err != nil {
+		t.Errorf("AdoptFile once closed: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".onyx-tmp-*")); len(left) != 0 {
+		t.Errorf("left behind %v", left)
 	}
 }

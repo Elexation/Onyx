@@ -406,11 +406,24 @@ func (s *LocalStorage) WriteFile(filePath string, src io.Reader) error {
 		return fmt.Errorf("close: %w", err)
 	}
 
-	if err := s.root.Rename(tmpPath, filePath); err != nil {
+	if err := s.replace(tmpPath, filePath); err != nil {
 		_ = s.root.Remove(tmpPath)
 		return fmt.Errorf("rename: %w", err)
 	}
 	return nil
+}
+
+// replace renames tmp over dst. IsInUse error if dst is open elsewhere.
+func (s *LocalStorage) replace(tmp, dst string) error {
+	err := s.root.Rename(tmp, dst)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	// Windows says only "access denied" here; renaming dst to itself gives the real reason
+	if perr := s.root.Rename(dst, dst); IsInUse(perr) {
+		return perr
+	}
+	return err
 }
 
 // AdoptFile moves an externally-stored file (a path OUTSIDE the root, e.g.
@@ -470,7 +483,7 @@ func (s *LocalStorage) AdoptFile(srcPath, destPath string) error {
 	}
 	src.Close()
 
-	if err := s.root.Rename(tmpPath, destPath); err != nil {
+	if err := s.replace(tmpPath, destPath); err != nil {
 		// Raw path: the link was made raw, so root.Remove cannot reach it.
 		_ = os.Remove(linkPath)
 		return fmt.Errorf("rename: %w", err)
@@ -575,4 +588,12 @@ func IsCrossDevice(err error) bool {
 		return true
 	}
 	return runtime.GOOS == "windows" && errors.Is(linkErr.Err, errorNotSameDevice)
+}
+
+// Windows ERROR_SHARING_VIOLATION. EPIPE on Linux, so Windows only.
+const errorSharingViolation = syscall.Errno(32)
+
+// IsInUse reports whether Windows refused because another program has the file open
+func IsInUse(err error) bool {
+	return runtime.GOOS == "windows" && errors.Is(err, errorSharingViolation)
 }

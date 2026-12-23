@@ -24,6 +24,7 @@ var (
 	errUploadConflict = tusd.NewError("ERR_UPLOAD_CONFLICT", "file already exists", http.StatusUnprocessableEntity)
 	errDestIsFolder   = tusd.NewError("ERR_DEST_IS_FOLDER", "a folder with this name already exists", http.StatusUnprocessableEntity)
 	errPathBlocked    = tusd.NewError("ERR_PATH_BLOCKED", "a file with this name already exists in the path", http.StatusUnprocessableEntity)
+	errFileInUse      = tusd.NewError("ERR_FILE_IN_USE", "file is in use, try again", http.StatusUnprocessableEntity)
 	errInvalidPath    = tusd.NewError("ERR_INVALID_UPLOAD_PATH", "invalid upload path", http.StatusBadRequest)
 	errFinalizeFailed = tusd.NewError("ERR_FINALIZE_FAILED", "could not finalize upload", http.StatusInternalServerError)
 	// 403, not 409 or 5xx, so tus clients don't retry it
@@ -118,6 +119,8 @@ func NewTusHandler(storeDir string, basePath string, files *service.FileService,
 					return tusd.HTTPResponse{}, errDestIsFolder
 				case errors.Is(ferr, service.ErrUploadBlockedByFile):
 					return tusd.HTTPResponse{}, errPathBlocked
+				case errors.Is(ferr, service.ErrUploadInUse):
+					return tusd.HTTPResponse{}, errFileInUse
 				case errors.Is(ferr, service.ErrUploadInvalidTarget), errors.Is(ferr, service.ErrUploadInvalidPath):
 					return tusd.HTTPResponse{}, errInvalidPath
 				}

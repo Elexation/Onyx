@@ -67,6 +67,9 @@ var ErrUploadIsDir = errors.New("destination is a directory")
 // ErrUploadBlockedByFile: a parent segment of the destination is a file.
 var ErrUploadBlockedByFile = errors.New("a file blocks the upload path")
 
+// ErrUploadInUse: another program has the file being replaced open.
+var ErrUploadInUse = errors.New("destination file is in use")
+
 // ErrUploadInvalidTarget: traversal-shaped targetDir upload metadata.
 var ErrUploadInvalidTarget = errors.New("invalid target directory")
 
@@ -764,6 +767,9 @@ func (s *FileService) CompleteUpload(targetDir, relativePath, conflictStrategy, 
 	if err := s.storage.AdoptFile(srcPath, destPath); err != nil {
 		if errors.Is(err, storage.ErrNotADirectory) {
 			return "", fmt.Errorf("%w (%v)", ErrUploadBlockedByFile, err)
+		}
+		if storage.IsInUse(err) {
+			return "", fmt.Errorf("%w (%v)", ErrUploadInUse, err)
 		}
 		return "", fmt.Errorf("write upload: %w", err)
 	}

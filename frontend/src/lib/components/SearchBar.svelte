@@ -182,7 +182,7 @@
 			}}
 			type="text"
 			maxlength={256}
-			placeholder="Search files, folders, contents…"
+			placeholder="Search files and folders…"
 			class="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground-2 outline-none"
 		/>
 	</div>

@@ -243,10 +243,13 @@
 	}
 
 	function handlePageInput(e: Event) {
-		const val = Number((e.target as HTMLInputElement).value);
+		const input = e.target as HTMLInputElement;
+		const val = Number(input.value);
 		if (val >= 1 && val <= totalPages) {
 			currentPage = val;
 			scrollToPage(val);
+		} else {
+			input.value = String(currentPage);
 		}
 	}
 

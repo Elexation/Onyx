@@ -2,7 +2,9 @@ package handler
 
 import (
 	"net/http"
+	"os"
 
+	"github.com/Elexation/onyx/internal/adapter/storage"
 	"github.com/Elexation/onyx/internal/service"
 )
 
@@ -36,9 +38,26 @@ func (h *ThumbsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	switch result.Status {
 	case service.StatusReady:
+		f, err := os.Open(result.FilePath)
+		if storage.IsInUse(err) {
+			// Still being renamed into place on Windows
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
-		http.ServeFile(w, r, result.FilePath)
+		http.ServeContent(w, r, "", info.ModTime(), f)
 	case service.StatusQueued:
 		w.Header().Set("Retry-After", "2")
 		w.WriteHeader(http.StatusAccepted)

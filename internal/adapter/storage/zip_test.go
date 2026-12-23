@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func writeZipFixture(t *testing.T, dangling bool) *LocalStorage {
+func writeZipFixture(t *testing.T) *LocalStorage {
 	t.Helper()
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "folder")
@@ -20,12 +20,6 @@ func writeZipFixture(t *testing.T, dangling bool) *LocalStorage {
 			t.Fatal(err)
 		}
 	}
-	if dangling {
-		// Sorts between the two files, so the archive fails partway through
-		if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(folder, "b-dangling")); err != nil {
-			t.Skipf("symlinks not available here: %v", err)
-		}
-	}
 	ls, err := NewLocalStorage(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +29,7 @@ func writeZipFixture(t *testing.T, dangling bool) *LocalStorage {
 }
 
 func TestWriteZipCompleteArchive(t *testing.T) {
-	ls := writeZipFixture(t, false)
+	ls := writeZipFixture(t)
 	var buf bytes.Buffer
 	if err := ls.WriteZip(&buf, []string{"/folder"}, false); err != nil {
 		t.Fatal(err)
@@ -55,10 +49,10 @@ func TestWriteZipCompleteArchive(t *testing.T) {
 
 // A failure midway must not leave a valid-looking archive that silently lacks files
 func TestWriteZipFailureLeavesArchiveUnsealed(t *testing.T) {
-	ls := writeZipFixture(t, true)
+	ls := writeZipFixture(t)
 	var buf bytes.Buffer
-	if err := ls.WriteZip(&buf, []string{"/folder"}, false); err == nil {
-		t.Fatal("unreadable entry did not fail the zip")
+	if err := ls.WriteZip(&buf, []string{"/folder", "/missing"}, false); err == nil {
+		t.Fatal("missing entry did not fail the zip")
 	}
 	if zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())); err == nil {
 		t.Fatalf("partial archive still parses, with %d entries", len(zr.File))

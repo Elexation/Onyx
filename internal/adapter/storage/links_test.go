@@ -84,8 +84,7 @@ func TestWriteZipFolderLinks(t *testing.T) {
 		{false, []string{"src/", "src/a.txt", "src/file", "src/folder/", "src/folder/r.txt", "src/sub/"}},
 		{true, []string{"src/", "src/a.txt", "src/sub/"}},
 	} {
-		// Only a share skips links, so only its zip survives one it can't follow
-		ls, _ := writeLinkFixture(t, tc.forShare)
+		ls, _ := writeLinkFixture(t, true)
 		var buf bytes.Buffer
 		if err := ls.WriteZip(&buf, []string{"/src"}, tc.forShare); err != nil {
 			t.Fatal(err)

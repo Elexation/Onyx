@@ -2,6 +2,7 @@ package handler
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,12 @@ import (
 
 // A zip that fails midway must reach the client as a failed transfer, not a 200 that looks complete
 func TestDownloadZipAbortsOnFailure(t *testing.T) {
-	dir := t.TempDir()
+	// Socket paths have a short length limit
+	dir, err := os.MkdirTemp("", "zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	folder := filepath.Join(dir, "folder")
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		t.Fatal(err)
@@ -23,9 +29,12 @@ func TestDownloadZipAbortsOnFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), make([]byte, 256<<10), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(folder, "b-dangling")); err != nil {
-		t.Skipf("symlinks not available here: %v", err)
+	// A socket can't be opened as a file, even by root
+	sock, err := net.Listen("unix", filepath.Join(folder, "b.sock"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer sock.Close()
 	ls, err := storage.NewLocalStorage(dir)
 	if err != nil {
 		t.Fatal(err)

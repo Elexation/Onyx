@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"strings"
@@ -349,7 +350,11 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forSha
 		}
 		info, err := entry.Info()
 		if isLink {
-			info, err = s.root.Stat(childFs)
+			// Broken, or leads outside the root
+			if info, err = s.root.Stat(childFs); err != nil {
+				slog.Warn("zip: link skipped", "path", childFs, "error", err)
+				continue
+			}
 		}
 		if err != nil {
 			return err

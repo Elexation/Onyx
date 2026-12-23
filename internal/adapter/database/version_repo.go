@@ -50,7 +50,7 @@ func (r *VersionRepo) GetByID(id int64) (*domain.FileVersion, error) {
 
 func (r *VersionRepo) ListByPath(filePath string) ([]domain.FileVersion, error) {
 	rows, err := r.db.Query(
-		"SELECT id, file_path, version_path, created_at, size FROM file_versions WHERE file_path = ? ORDER BY created_at DESC",
+		"SELECT id, file_path, version_path, created_at, size FROM file_versions WHERE file_path = ? ORDER BY created_at DESC, id DESC",
 		filePath,
 	)
 	if err != nil {
@@ -118,7 +118,7 @@ func (r *VersionRepo) Count() (int64, error) {
 
 func (r *VersionRepo) ListOldestFirst() ([]domain.FileVersion, error) {
 	rows, err := r.db.Query(
-		"SELECT id, file_path, version_path, created_at, size FROM file_versions ORDER BY created_at ASC",
+		"SELECT id, file_path, version_path, created_at, size FROM file_versions ORDER BY created_at ASC, id ASC",
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list versions oldest first: %w", err)

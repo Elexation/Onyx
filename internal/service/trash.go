@@ -623,7 +623,7 @@ func copyIntoPlace(src, dst string) error {
 	return err
 }
 
-// copyItem copies src to dst. Symlinks are recreated, never followed, so no outside file is copied in.
+// copyItem copies src to dst. Links are recreated, never followed, so no outside file is copied in.
 func copyItem(src, dst string) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -638,9 +638,13 @@ func copyItem(src, dst string) error {
 		return os.Symlink(target, dst)
 	case info.IsDir():
 		return copyDir(src, dst)
-	default:
-		return copyFile(src, dst)
+	case info.Mode()&os.ModeIrregular != 0:
+		// Junctions read as irregular, but so do cloud placeholder files
+		if _, err := os.Readlink(src); err == nil {
+			return storage.CopyJunction(src, dst)
+		}
 	}
+	return copyFile(src, dst)
 }
 
 func copyFile(src, dst string) error {

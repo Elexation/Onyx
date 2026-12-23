@@ -283,7 +283,7 @@ func (s *LocalStorage) copyOne(src, dst string) error {
 func (s *LocalStorage) copyFile(src, dst string, mode os.FileMode) error {
 	if s.isLink(src, mode) {
 		if mode&os.ModeIrregular != 0 {
-			return copyJunction(filepath.Join(s.dataPath, src), filepath.Join(s.dataPath, dst))
+			return CopyJunction(filepath.Join(s.dataPath, src), filepath.Join(s.dataPath, dst))
 		}
 		// Keep links to folders, and links the root can't follow, as links
 		if info, err := s.root.Stat(src); err != nil || info.IsDir() {

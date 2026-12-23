@@ -8,8 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// copyJunction recreates the junction src at dst, pointing at the same folder
-func copyJunction(src, dst string) error {
+// CopyJunction recreates the junction src at dst, pointing at the same folder
+func CopyJunction(src, dst string) error {
 	buf := make([]byte, windows.MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
 	var n uint32
 	err := withReparsePoint(src, 0, func(h windows.Handle) error {

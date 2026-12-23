@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Elexation/onyx/internal/adapter/storage"
 	"github.com/Elexation/onyx/internal/domain"
 	"github.com/Elexation/onyx/internal/service"
 )
@@ -51,6 +52,8 @@ func (h *VersionHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("version restore failed", "id", id, "error", err)
 		if strings.Contains(err.Error(), "version not found") {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "version not found"})
+		} else if storage.IsInUse(err) {
+			writeJSON(w, http.StatusLocked, map[string]string{"error": "file is in use, try again"})
 		} else {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to restore version"})
 		}

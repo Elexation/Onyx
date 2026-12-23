@@ -136,6 +136,10 @@ func (s *VersionStore) RestoreVersion(filePath, versionRel string) error {
 
 	// reflink.Auto renames a temp over dst; never remove dst first or a failure loses it
 	if err := reflink.Auto(srcAbs, dstAbs); err != nil {
+		// Same Windows check as LocalStorage.replace
+		if perr := os.Rename(dstAbs, dstAbs); IsInUse(perr) {
+			err = perr
+		}
 		return fmt.Errorf("restore version: %w", err)
 	}
 	return nil

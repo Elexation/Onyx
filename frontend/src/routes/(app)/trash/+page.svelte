@@ -3,12 +3,14 @@
 	import { toast } from "svelte-sonner";
 	import {
 		listTrash,
-		restoreTrashItem,
+		restoreTrashItems,
 		permanentDeleteTrashItem,
+		permanentDeleteTrashItems,
 		emptyTrash,
 		checkRestoreConflicts,
 		type RestoreStrategy,
 		type RestoreConflictItem,
+		type RestoreResult,
 	} from "#lib/api/trash.js";
 	import { paced } from "#lib/api.ts";
 	import { inBatches } from "#lib/api/files.js";
@@ -237,57 +239,18 @@
 		if (r) r(resolutions);
 	}
 
-	type RestoreTally = "plain" | "replaced" | "keptBoth" | "skipped" | "failed";
+	function toPairs(conflicts: RestoreConflictItem[]): ConflictPair[] {
+		// Keyed by trash id: two items with the same original path need separate answers
+		return conflicts.map((c) => ({
+			key: c.id,
+			path: c.path,
+			existing: { ...c.existing, isDir: c.existingIsDir },
+			incoming: { ...c.restoring, isDir: c.isDir },
+		}));
+	}
 
-	// tryRestore wraps a single restore call with mid-batch 409 recovery.
-	// When two trash items target the same OriginalPath, the upfront
-	// pre-check sees the path empty (0 conflicts), the first restore wins,
-	// and the second collides at the server. We fetch the now-real conflict
-	// and surface the dialog inline so the user can pick a per-item strategy.
-	async function tryRestore(
-		id: string,
-		strategy: RestoreStrategy | undefined,
-	): Promise<RestoreTally> {
-		try {
-			await paced(() => restoreTrashItem(id, strategy));
-			if (strategy === "replace") return "replaced";
-			if (strategy === "keepBoth") return "keptBoth";
-			return "plain";
-		} catch (e) {
-			const status = (e as { status?: number })?.status;
-			if (status !== 409) return "failed";
-
-			// Server now sees the just-restored peer as the conflicting "existing".
-			let conflictPair: ConflictPair | null = null;
-			try {
-				const { conflicts } = await paced(() => checkRestoreConflicts([id]));
-				if (conflicts.length > 0) {
-					const c = conflicts[0];
-					conflictPair = {
-						key: c.id,
-						path: c.path,
-						existing: { ...c.existing, isDir: c.existingIsDir },
-						incoming: { ...c.restoring, isDir: c.isDir },
-					};
-				}
-			} catch {
-				return "failed";
-			}
-			if (!conflictPair) return "failed";
-
-			const resolutions = await awaitConflictResolution([conflictPair]);
-			const chosen = resolutions[id];
-			if (!chosen || chosen === "skip") return "skipped";
-
-			try {
-				await paced(() => restoreTrashItem(id, chosen));
-				if (chosen === "replace") return "replaced";
-				if (chosen === "keepBoth") return "keptBoth";
-				return "plain";
-			} catch {
-				return "failed";
-			}
-		}
+	function checkConflicts(ids: string[]): Promise<RestoreConflictItem[]> {
+		return inBatches(ids, async (chunk) => (await paced(() => checkRestoreConflicts(chunk))).conflicts);
 	}
 
 	// Unified restore flow: single-row Restore, bulk-toolbar Restore, and
@@ -301,7 +264,7 @@
 
 		let conflicts: RestoreConflictItem[] = [];
 		try {
-			conflicts = await inBatches(ids, async (chunk) => (await paced(() => checkRestoreConflicts(chunk))).conflicts);
+			conflicts = await checkConflicts(ids);
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : "Failed to check for conflicts");
 			return;
@@ -309,17 +272,11 @@
 
 		let resolutions: Record<string, RestoreStrategy> = {};
 		if (conflicts.length > 0) {
-			// Keyed by trash id: two items with the same original path need separate answers
-			const pairs: ConflictPair[] = conflicts.map((c) => ({
-				key: c.id,
-				path: c.path,
-				existing: { ...c.existing, isDir: c.existingIsDir },
-				incoming: { ...c.restoring, isDir: c.isDir },
-			}));
-			resolutions = await awaitConflictResolution(pairs);
+			resolutions = await awaitConflictResolution(toPairs(conflicts));
 		}
 
 		const conflictIDs = new Set(conflicts.map((c) => c.id));
+		const wanted = ids.filter((id) => !conflictIDs.has(id) || (resolutions[id] && resolutions[id] !== "skip"));
 
 		// Capture single-item name before mutating items.
 		const singleItemName =
@@ -330,26 +287,36 @@
 		let plain = 0;
 		let replaced = 0;
 		let keptBoth = 0;
-		let skipped = 0;
+		let skipped = ids.length - wanted.length;
 		let failed = 0;
 		const restoredIds: string[] = [];
 
-		for (const id of ids) {
-			const conflicted = conflictIDs.has(id);
-			const strategy = conflicted ? resolutions[id] : undefined;
-			if (conflicted && (!strategy || strategy === "skip")) {
-				skipped++;
-				continue;
+		const count = (results: RestoreResult[]) => {
+			for (const { id, status } of results) {
+				if (status === "skipped") skipped++;
+				else if (status !== "restored") failed++;
+				else {
+					restoredIds.push(id);
+					if (resolutions[id] === "replace") replaced++;
+					else if (resolutions[id] === "keepBoth") keptBoth++;
+					else plain++;
+				}
 			}
-			const tally = await tryRestore(id, strategy);
-			if (tally === "failed") failed++;
-			else if (tally === "skipped") skipped++;
-			else {
-				restoredIds.push(id);
-				if (tally === "replaced") replaced++;
-				else if (tally === "keptBoth") keptBoth++;
-				else plain++;
-			}
+		};
+
+		const results = await restoreTrashItems(wanted, resolutions);
+		count(results.filter((r) => r.status !== "conflict"));
+
+		// Two items from one path: the first restore takes the name, so the second collides only now
+		const late = results.filter((r) => r.status === "conflict").map((r) => r.id);
+		if (late.length > 0) {
+			const found = await checkConflicts(late).catch(() => []);
+			if (found.length > 0) Object.assign(resolutions, await awaitConflictResolution(toPairs(found)));
+			const foundIds = new Set(found.map((c) => c.id));
+			failed += late.length - foundIds.size;
+			const retry = [...foundIds].filter((id) => resolutions[id] && resolutions[id] !== "skip");
+			skipped += foundIds.size - retry.length;
+			count(await restoreTrashItems(retry, resolutions));
 		}
 
 		if (failed > 0) {
@@ -416,15 +383,7 @@
 	async function handleBulkPermanentDelete() {
 		const ids = [...selected];
 		submitting = true;
-		// Sequential and paced: a parallel burst over 20 trips trashRL
-		let failed = 0;
-		for (const id of ids) {
-			try {
-				await paced(() => permanentDeleteTrashItem(id));
-			} catch {
-				failed++;
-			}
-		}
+		const failed = (await permanentDeleteTrashItems(ids)).length;
 		const deleted = ids.length - failed;
 		if (failed === 0) {
 			const idSet = new Set(ids);

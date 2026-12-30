@@ -39,6 +39,7 @@ type ShareRepo interface {
 type SharePathChecker interface {
 	GetFileInfo(filePath string) (*domain.FileInfo, error)
 	ListDirectory(dirPath string, showHidden bool) ([]domain.FileInfo, error)
+	FolderBehindLink(p string) (string, bool)
 }
 
 type ShareService struct {
@@ -57,8 +58,16 @@ func (s *ShareService) SetEvents(r EventRecorder) {
 	s.events = r
 }
 
+// realPath swaps a linked folder for the real one, so deleting the folder also ends its share
+func (s *ShareService) realPath(p string) string {
+	if real, ok := s.files.FolderBehindLink(p); ok {
+		return real
+	}
+	return p
+}
+
 func (s *ShareService) GetByPath(filePath string) (*domain.ShareLink, error) {
-	link, err := s.repo.GetByPath(filePath)
+	link, err := s.repo.GetByPath(s.realPath(filePath))
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +89,7 @@ func (s *ShareService) Create(filePath string, isDir bool, expiresIn *time.Durat
 	if strings.Contains(filePath, `\`) {
 		return nil, "", fmt.Errorf("invalid share path")
 	}
-	cleaned := path.Clean(filePath)
+	cleaned := s.realPath(path.Clean(filePath))
 	if cleaned == "/" || cleaned == "." || cleaned == "" {
 		return nil, "", fmt.Errorf("invalid share path")
 	}

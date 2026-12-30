@@ -15,7 +15,7 @@ func NewTokenRepo(db *sql.DB) *TokenRepo {
 	return &TokenRepo{db: db}
 }
 
-func (r *TokenRepo) Create(name, tokenHash, tokenLast8, scope string, createdAt int64, expiresAt *int64, maxActive int) (int64, bool, error) {
+func (r *TokenRepo) Create(name, tokenHash, tokenLast8, scope string, createdAt int64, expiresAt *int64, maxActive int, passwordHash string) (int64, bool, error) {
 	// Drop expired rows first so the cap can count every row and still bound the table
 	if _, err := r.db.Exec("DELETE FROM personal_access_tokens WHERE expires_at IS NOT NULL AND expires_at < ?", createdAt); err != nil {
 		return 0, false, fmt.Errorf("purge expired tokens: %w", err)
@@ -23,13 +23,21 @@ func (r *TokenRepo) Create(name, tokenHash, tokenLast8, scope string, createdAt 
 	res, err := r.db.Exec(
 		`INSERT INTO personal_access_tokens (name, token_hash, token_last8, scope, created_at, expires_at)
 		SELECT ?, ?, ?, ?, ?, ?
-		WHERE (SELECT COUNT(*) FROM personal_access_tokens) < ?`,
-		name, tokenHash, tokenLast8, scope, createdAt, expiresAt, maxActive,
+		WHERE (SELECT COUNT(*) FROM personal_access_tokens) < ?
+		AND EXISTS (SELECT 1 FROM users WHERE password_hash = ?)`,
+		name, tokenHash, tokenLast8, scope, createdAt, expiresAt, maxActive, passwordHash,
 	)
 	if err != nil {
 		return 0, false, fmt.Errorf("insert token: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var current bool
+		if err := r.db.QueryRow("SELECT EXISTS (SELECT 1 FROM users WHERE password_hash = ?)", passwordHash).Scan(&current); err != nil {
+			return 0, false, fmt.Errorf("insert token: %w", err)
+		}
+		if !current {
+			return 0, false, domain.ErrPasswordChanged
+		}
 		return 0, false, nil
 	}
 	id, err := res.LastInsertId()

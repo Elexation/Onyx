@@ -50,9 +50,7 @@ func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	strategy := r.URL.Query().Get("strategy")
-	switch strategy {
-	case "", "replace", "keepBoth", "skip":
-	default:
+	if !validStrategy(strategy) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid strategy"})
 		return
 	}
@@ -65,7 +63,7 @@ func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		}
 		// Conflict path stays 409 for back-compat (the conflict message is
 		// already generic and contains no internal paths).
-		if strings.HasPrefix(err.Error(), "cannot restore: a file or directory already exists") {
+		if isRestoreConflict(err) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
@@ -81,6 +79,62 @@ func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restored", "path": path})
+}
+
+func validStrategy(s string) bool {
+	return s == "" || s == "replace" || s == "keepBoth" || s == "skip"
+}
+
+func isRestoreConflict(err error) bool {
+	return strings.HasPrefix(err.Error(), "cannot restore: a file or directory already exists")
+}
+
+// RestoreMany handles POST /api/trash/restore. Each result is restored, skipped, conflict or failed.
+func (h *TrashHandler) RestoreMany(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []struct {
+			ID       string `json:"id"`
+			Strategy string `json:"strategy"`
+		} `json:"items"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if len(body.Items) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "items is required"})
+		return
+	}
+	if len(body.Items) > 500 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many items (max 500)"})
+		return
+	}
+	for _, it := range body.Items {
+		if !validStrategy(it.Strategy) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid strategy"})
+			return
+		}
+	}
+
+	type result struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	results := make([]result, len(body.Items))
+	for i, it := range body.Items {
+		status := "restored"
+		path, err := h.trash.Restore(it.ID, it.Strategy)
+		switch {
+		case err == nil && path == "":
+			status = "skipped"
+		case err != nil && isRestoreConflict(err):
+			status = "conflict"
+		case err != nil:
+			slog.Warn("trash restore failed", "id", it.ID, "strategy", it.Strategy, "error", err)
+			status = "failed"
+		}
+		results[i] = result{ID: it.ID, Status: status}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
 // CheckRestoreConflicts handles POST /api/trash/check-restore-conflicts
@@ -131,6 +185,32 @@ func (h *TrashHandler) PermanentDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// PermanentDeleteMany handles DELETE /api/trash/items. Answers with the ids still in trash.
+func (h *TrashHandler) PermanentDeleteMany(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ids is required"})
+		return
+	}
+	if len(body.IDs) > 500 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many ids (max 500)"})
+		return
+	}
+	failed := []string{}
+	for _, id := range body.IDs {
+		if err := h.trash.PermanentDelete(id); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			slog.Warn("trash permanent delete failed", "id", id, "error", err)
+			failed = append(failed, id)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"failed": failed})
 }
 
 // EmptyTrash handles DELETE /api/trash

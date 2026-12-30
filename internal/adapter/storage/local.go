@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 type LocalStorage struct {
 	root     *os.Root
 	dataPath string
+	realPath string // dataPath, absolute and with links resolved
 	lockPath func(p string) (unlock func())
 }
 
@@ -29,7 +31,15 @@ func NewLocalStorage(dataPath string) (*LocalStorage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open root %q: %w", dataPath, err)
 	}
-	return &LocalStorage{root: root, dataPath: dataPath}, nil
+	realPath, err := filepath.Abs(dataPath)
+	if err == nil {
+		realPath, err = filepath.EvalSymlinks(realPath)
+	}
+	if err != nil {
+		root.Close()
+		return nil, fmt.Errorf("resolve root %q: %w", dataPath, err)
+	}
+	return &LocalStorage{root: root, dataPath: dataPath, realPath: realPath}, nil
 }
 
 // DiskUsage returns the used and total byte counts for the filesystem
@@ -80,8 +90,12 @@ func (s *LocalStorage) ListDir(dirPath string) ([]domain.FileInfo, error) {
 			ModTime: info.ModTime().Unix(),
 		}
 
-		if entry.IsDir() {
-			if sub, err := s.root.Open(itemPath); err == nil {
+		folder := itemPath
+		if s.isLink(itemPath, entry.Type()) {
+			folder, fi.IsDir = s.FolderBehindLink(itemPath)
+		}
+		if fi.IsDir {
+			if sub, err := s.root.Open(cleanPath(folder)); err == nil {
 				if subEntries, err := sub.ReadDir(-1); err == nil {
 					fi.ItemCount = int64(len(subEntries))
 					for _, se := range subEntries {
@@ -169,7 +183,7 @@ func (s *LocalStorage) Stat(filePath string) (*domain.FileInfo, error) {
 
 	fi := &domain.FileInfo{
 		Name:    info.Name(),
-		Path:    "/" + filePath,
+		Path:    path.Join("/", filePath),
 		IsDir:   info.IsDir(),
 		Size:    info.Size(),
 		ModTime: info.ModTime().Unix(),
@@ -201,7 +215,7 @@ func (s *LocalStorage) Lstat(filePath string) (*domain.FileInfo, error) {
 
 	return &domain.FileInfo{
 		Name:    info.Name(),
-		Path:    "/" + filePath,
+		Path:    path.Join("/", filePath),
 		IsDir:   info.IsDir(),
 		Size:    info.Size(),
 		ModTime: info.ModTime().Unix(),
@@ -272,12 +286,15 @@ func (s *LocalStorage) WriteZip(w io.Writer, paths []string, forShare bool) erro
 
 	for _, p := range paths {
 		p = cleanPath(p)
+		baseName := path.Base(p)
+		if real, ok := s.FolderBehindLink(p); ok {
+			p = cleanPath(real)
+		}
 		info, err := s.root.Stat(p)
 		if err != nil {
 			return err
 		}
 
-		baseName := path.Base(p)
 		if info.IsDir() {
 			if err := s.zipDir(zw, p, baseName, forShare, nil); err != nil {
 				return err
@@ -416,6 +433,28 @@ func (s *LocalStorage) HasLink(base, p string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// FolderBehindLink returns the real path of a folder that p reaches through links. False if p has no link, or leads
+// to a file or out of the root.
+func (s *LocalStorage) FolderBehindLink(p string) (string, bool) {
+	p = cleanPath(p)
+	if linked, err := s.HasLink(".", p); err != nil || !linked {
+		return "", false
+	}
+	real, err := ResolveInside(s.realPath, filepath.Join(s.realPath, filepath.FromSlash(p)))
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(s.realPath, real)
+	if err != nil {
+		return "", false
+	}
+	rel = filepath.ToSlash(rel)
+	if info, err := s.root.Stat(rel); err != nil || !info.IsDir() {
+		return "", false
+	}
+	return path.Join("/", rel), true
 }
 
 // cleanPath normalizes a request path for use with os.Root.

@@ -283,16 +283,20 @@ func (a *AuthService) StartCleanup(interval time.Duration) {
 	}()
 }
 
-// CheckPassword reports whether password is the admin's. Error only if ctx ends or the lookup fails.
-func (a *AuthService) CheckPassword(ctx context.Context, password string) (bool, error) {
+// CheckPassword returns the stored hash password matches, "" if it is wrong. Error only if ctx ends or the lookup fails.
+func (a *AuthService) CheckPassword(ctx context.Context, password string) (string, error) {
 	user, err := a.users.GetByUsername("admin")
 	if err != nil {
-		return false, fmt.Errorf("get admin: %w", err)
+		return "", fmt.Errorf("get admin: %w", err)
 	}
 	if user == nil {
-		return false, nil
+		return "", nil
 	}
-	return verifyPassword(ctx, authArgon, password, user.PasswordHash)
+	ok, err := verifyPassword(ctx, authArgon, password, user.PasswordHash)
+	if err != nil || !ok {
+		return "", err
+	}
+	return user.PasswordHash, nil
 }
 
 // ChangePassword rotates sessions before storing the hash, so a failure never leaves old sessions valid.

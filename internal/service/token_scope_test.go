@@ -17,6 +17,7 @@ func TestCheckScope(t *testing.T) {
 		{domain.ScopeFull, P, "/api/shares", false},
 		{domain.ScopeFull, P, "/api/shares/", false},
 		{domain.ScopeFull, D, "/api/trash/12", false},
+		{domain.ScopeFull, D, "/api/trash/items", false},
 		{domain.ScopeFull, D, "/api/trash", false},
 		{domain.ScopeFull, D, "/api/trash/", false},
 		{domain.ScopeFull, D, "/api/versions/7", false},

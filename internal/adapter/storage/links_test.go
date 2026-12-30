@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/Elexation/onyx/internal/domain"
 )
 
 // src holds a file, a file link, a folder link, a loop back to src and a link out of the root
@@ -41,6 +43,53 @@ func writeLinkFixture(t *testing.T, outside bool) (*LocalStorage, string) {
 	return ls, dir
 }
 
+func TestFolderLinksOpenOnlyInsideRoot(t *testing.T) {
+	ls, dir := writeLinkFixture(t, true)
+	for name, target := range map[string]string{
+		"src/absolute": filepath.Join(dir, "real"), "src/top": "..", "src/broken": "gone", "src/through": "folder",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := ls.ListDir("/src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders := map[string]bool{}
+	for _, it := range items {
+		folders[it.Name] = it.IsDir
+		if it.Name == "folder" && it.ItemCount != 1 {
+			t.Errorf("folder link shows %d items, want 1", it.ItemCount)
+		}
+	}
+	for name, want := range map[string]string{
+		"sub": "", "a.txt": "", "file": "", "broken": "", "outside": "", "sub/loop": "/src", "sub/loop/sub": "/src/sub",
+		"folder": "/real", "absolute": "/real", "through": "/real", "top": "/", "folder/r.txt": "", "missing": "",
+	} {
+		got, ok := ls.FolderBehindLink("/src/" + name)
+		if got != want || ok != (want != "") {
+			t.Errorf("%s leads to %q, %v, want %q", name, got, ok, want)
+		}
+		if listed, found := folders[name]; found && listed != (want != "" || name == "sub") {
+			t.Errorf("%s listed as folder=%v", name, listed)
+		}
+	}
+	for _, stat := range []func(string) (*domain.FileInfo, error){ls.Stat, ls.Lstat} {
+		if info, err := stat("/"); err != nil || info.Path != "/" {
+			t.Errorf("root: %+v, %v, want path /", info, err)
+		}
+	}
+	for _, name := range []string{"folder", "absolute", "outside"} {
+		if res := ls.Delete([]string{"/src/" + name}); !res[0].Success {
+			t.Fatalf("delete %s: %+v", name, res)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "real", "r.txt")); err != nil {
+		t.Fatalf("deleting a link reached the real folder: %v", err)
+	}
+}
+
 func TestCopyKeepsFolderLinks(t *testing.T) {
 	ls, dir := writeLinkFixture(t, true)
 	if res := ls.Copy(t.Context(), []string{"/src", "/src/folder"}, "/dst"); !res[0].Success || !res[1].Success {
@@ -67,7 +116,7 @@ func TestCopyFailureLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The rename onto a file fails after the whole tree was copied
-	if err := ls.copyOne(t.Context(), "src", "blocker"); err == nil {
+	if err := ls.copyOne(t.Context(), "src", "blocker", false); err == nil {
 		t.Fatal("copy over a file succeeded")
 	}
 	left, err := filepath.Glob(filepath.Join(dir, ".onyx-tmp-*"))

@@ -263,6 +263,29 @@ func (s *FileService) HasLink(base, filePath string) (bool, error) {
 	return s.storage.HasLink(base, filePath)
 }
 
+// FolderBehindLink returns the real path of a folder that p reaches through links. False if there is none.
+func (s *FileService) FolderBehindLink(p string) (string, bool) {
+	return s.storage.FolderBehindLink(p)
+}
+
+// realFolder swaps a linked folder for the real one, so versions and shares are kept under one path
+func (s *FileService) realFolder(p string) string {
+	if real, ok := s.storage.FolderBehindLink(p); ok {
+		return real
+	}
+	return p
+}
+
+// realDestination is realFolder, unless destination is itself moved or copied: into itself must stay an error
+func (s *FileService) realDestination(paths []string, destination string) string {
+	for _, p := range paths {
+		if canonPath(p) == canonPath(destination) {
+			return destination
+		}
+	}
+	return s.realFolder(destination)
+}
+
 // OpenFile returns a reader, mod time, and size for serving a file.
 func (s *FileService) OpenFile(filePath string) (io.ReadSeekCloser, time.Time, int64, error) {
 	return s.storage.Open(filePath)
@@ -353,8 +376,11 @@ func (s *FileService) Rename(filePath, newName string) error {
 		return &InvalidRenameError{"cannot rename the root folder"}
 	}
 
-	// Check source exists
+	// Check source exists. A link the root can't follow can still be renamed.
 	info, err := s.storage.Stat(filePath)
+	if err != nil {
+		info, err = s.storage.Lstat(filePath)
+	}
 	if err != nil {
 		return err
 	}
@@ -395,6 +421,7 @@ func (s *FileService) Rename(filePath, newName string) error {
 
 // Move relocates paths into a destination directory.
 func (s *FileService) Move(paths []string, destination string) ([]storage.OpResult, error) {
+	destination = s.realDestination(paths, destination)
 	// Validate destination is a directory
 	info, err := s.storage.Stat(destination)
 	if err != nil {
@@ -472,6 +499,7 @@ func canonPath(p string) string {
 
 // Copy duplicates paths into a destination directory.
 func (s *FileService) Copy(ctx context.Context, paths []string, destination string) ([]storage.OpResult, error) {
+	destination = s.realDestination(paths, destination)
 	info, err := s.storage.Stat(destination)
 	if err != nil {
 		return nil, err

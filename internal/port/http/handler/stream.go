@@ -162,6 +162,10 @@ func (h *StreamHandler) Init(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"variant out of range"}`, http.StatusBadRequest)
 		return
 	}
+	if err := h.transcode.ResumeWithoutInit(r.Context(), session, variant, service.TranscodeClient{}); err != nil {
+		writeTranscodeError(w, err)
+		return
+	}
 	initPath := filepath.Join(session.Dir(), media.HLSInitName(variant, session.VariantCount()))
 	if err := waitForStableFile(r.Context(), initPath); err != nil {
 		http.Error(w, `{"error":"init segment not ready"}`, http.StatusGatewayTimeout)

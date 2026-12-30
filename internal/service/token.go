@@ -21,7 +21,8 @@ var ErrTokenLimit = fmt.Errorf("maximum of %d active tokens reached. Revoke one 
 
 type TokenRepo interface {
 	// Create inserts only while fewer than maxActive unexpired tokens exist. False if at the cap.
-	Create(name, tokenHash, tokenLast8, scope string, createdAt int64, expiresAt *int64, maxActive int) (int64, bool, error)
+	// domain.ErrPasswordChanged if passwordHash is no longer the stored one.
+	Create(name, tokenHash, tokenLast8, scope string, createdAt int64, expiresAt *int64, maxActive int, passwordHash string) (int64, bool, error)
 	GetByTokenHash(tokenHash string) (*domain.PersonalAccessToken, error)
 	List() ([]domain.PersonalAccessToken, error)
 	Delete(id int64) error
@@ -46,7 +47,7 @@ func (s *TokenService) SetEvents(r EventRecorder) {
 
 // Create generates a new PAT. expiresAt is an absolute unix seconds timestamp;
 // pass nil for no expiry.
-func (s *TokenService) Create(name, scope string, expiresAt *int64) (*domain.PersonalAccessToken, string, error) {
+func (s *TokenService) Create(name, scope string, expiresAt *int64, passwordHash string) (*domain.PersonalAccessToken, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, "", fmt.Errorf("name is required")
@@ -73,7 +74,7 @@ func (s *TokenService) Create(name, scope string, expiresAt *int64) (*domain.Per
 	tokenHash := hex.EncodeToString(hash[:])
 	tokenLast8 := fullToken[len(fullToken)-8:]
 
-	id, created, err := s.repo.Create(name, tokenHash, tokenLast8, scope, now, expiresAt, MaxActiveTokens)
+	id, created, err := s.repo.Create(name, tokenHash, tokenLast8, scope, now, expiresAt, MaxActiveTokens, passwordHash)
 	if err != nil {
 		return nil, "", err
 	}

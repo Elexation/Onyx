@@ -154,6 +154,11 @@
 				goto(filesRoute(at > 0 ? dirPath.slice(0, at) : ""), { replace: true, state: { highlight: dirPath.slice(at + 1) } });
 				return;
 			}
+			// Opened through a link? Go to the real folder
+			if (result.path !== normalizeDir(dirPath)) {
+				goto(filesRoute(result.path), { replace: true, state: page.state });
+				return;
+			}
 			listing = result;
 			// Items deleted, moved or renamed elsewhere must not stay selected
 			selection.retain(new Set(result.items.map((i) => i.path)));

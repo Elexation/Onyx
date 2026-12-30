@@ -116,6 +116,7 @@ type TranscodeSession struct {
 	highestRequested atomic.Int64
 
 	slotWait atomic.Bool // a run is waiting for a slot, holding mu
+	admin    adminCall
 
 	mu           sync.Mutex
 	startSegment int
@@ -186,9 +187,46 @@ type TranscodeService struct {
 }
 
 type transcodeInflight struct {
-	done    chan struct{}
-	session *TranscodeSession
-	err     error
+	done     chan struct{}
+	building *TranscodeSession // set from the start; session only once it is ready
+	session  *TranscodeSession
+	err      error
+}
+
+// adminCall lets the admin end a visitor's slot wait on the same video
+type adminCall struct {
+	mu      sync.Mutex
+	waiting int
+	arrived chan struct{} // closed while the admin waits
+}
+
+// enter marks the admin as waiting until the returned func runs
+func (a *adminCall) enter() (leave func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.arrived == nil {
+		a.arrived = make(chan struct{})
+	}
+	if a.waiting++; a.waiting == 1 {
+		close(a.arrived)
+	}
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.waiting--; a.waiting == 0 {
+			a.arrived = make(chan struct{})
+		}
+	}
+}
+
+// arrival returns a channel closed once the admin is waiting
+func (a *adminCall) arrival() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.arrived == nil {
+		a.arrived = make(chan struct{})
+	}
+	return a.arrived
 }
 
 // NewTranscodeService resolves dataDir to an absolute, symlink-free
@@ -313,9 +351,23 @@ func (ts *TranscodeService) Ensure(ctx context.Context, relPath string, client T
 
 	// single-flight on source identity, not hash: an encoder flip between
 	// two concurrent Ensures must not race two sessions for one file
-	entry := &transcodeInflight{done: make(chan struct{})}
+	entry := &transcodeInflight{done: make(chan struct{}), building: &TranscodeSession{
+		hash:       hash,
+		srcKey:     srcKey,
+		dir:        filepath.Join(ts.cacheRoot, hash),
+		srcPath:    absPath,
+		duration:   info.Duration,
+		framerate:  info.Framerate,
+		renditions: rungs,
+		hasAudio:   info.HasAudio,
+		public:     client.Public,
+		owner:      client.Key,
+	}}
 	if existing, loaded := ts.initFlight.LoadOrStore(srcKey, entry); loaded {
 		e := existing.(*transcodeInflight)
+		if !client.Public {
+			defer e.building.admin.enter()()
+		}
 		select {
 		case <-e.done:
 			// Leader refused for its own limit or left? That says nothing about this caller. Nor does a full public
@@ -351,7 +403,7 @@ func (ts *TranscodeService) Ensure(ctx context.Context, relPath string, client T
 	}
 	ts.mu.Unlock()
 
-	session, err := ts.initSession(ctx, hash, srcKey, absPath, relPath, info, rungs, client)
+	session, err := ts.initSession(ctx, entry.building, relPath, info, client)
 	entry.session = session
 	entry.err = err
 	if err != nil {
@@ -394,16 +446,16 @@ func claimLocked(s *TranscodeSession, client TranscodeClient) {
 
 // initSession creates directories, writes playlists, starts ffmpeg, and
 // registers the session. Called only by the single-flight winner.
-func (ts *TranscodeService) initSession(ctx context.Context, hash, srcKey, absPath, relPath string, info *media.ProbeInfo, rungs []media.Rendition, client TranscodeClient) (*TranscodeSession, error) {
+func (ts *TranscodeService) initSession(ctx context.Context, session *TranscodeSession, relPath string, info *media.ProbeInfo, client TranscodeClient) (*TranscodeSession, error) {
 	// Refuse before building anything, so refused requests leave no cache dirs
 	if client.Public && ts.clientAtLimit(client.Key) {
 		return nil, errClientAtLimit
 	}
+	hash, sessionDir, rungs := session.hash, session.dir, session.renditions
 	if err := ts.claimDir(ctx, hash); err != nil {
 		return nil, err
 	}
 	defer ts.releaseDir(hash)
-	sessionDir := filepath.Join(ts.cacheRoot, hash)
 	// stale segments from a killed prior run don't match a fresh run's timeline
 	if err := os.RemoveAll(sessionDir); err != nil {
 		return nil, fmt.Errorf("clear session dir: %w", err)
@@ -424,19 +476,6 @@ func (ts *TranscodeService) initSession(ctx context.Context, hash, srcKey, absPa
 		if err := writeVariantPlaylist(sessionDir, info.Duration, relPath, v, r); err != nil {
 			return nil, fmt.Errorf("write variant playlist: %w", err)
 		}
-	}
-
-	session := &TranscodeSession{
-		hash:       hash,
-		srcKey:     srcKey,
-		dir:        sessionDir,
-		srcPath:    absPath,
-		duration:   info.Duration,
-		framerate:  info.Framerate,
-		renditions: rungs,
-		hasAudio:   info.HasAudio,
-		public:     client.Public,
-		owner:      client.Key,
 	}
 
 	session.mu.Lock()
@@ -613,6 +652,46 @@ func (ts *TranscodeService) SessionDir(hash string) string {
 	return ""
 }
 
+// lockFor takes s.mu. The admin ends a visitor's slot wait instead of sitting it out.
+func (s *TranscodeSession) lockFor(client TranscodeClient) {
+	if !client.Public {
+		defer s.admin.enter()()
+	}
+	s.mu.Lock()
+}
+
+// ResumeWithoutInit restarts a session whose run ended before writing variant's init file. Players ask for that
+// file first, so nothing else would. No-op while a run is active.
+func (ts *TranscodeService) ResumeWithoutInit(ctx context.Context, session *TranscodeSession, variant int, client TranscodeClient) error {
+	missing := func() bool {
+		_, err := os.Stat(filepath.Join(session.dir, media.HLSInitName(variant, len(session.renditions))))
+		return err != nil
+	}
+	if !missing() {
+		return nil
+	}
+	if client.Public && session.slotWait.Load() {
+		return ErrTranscodeBusy
+	}
+	session.lockFor(client)
+	defer session.mu.Unlock()
+	if session.evicted {
+		return ErrTranscodeBusy
+	}
+	select {
+	case <-session.runDone:
+	default:
+		return nil
+	}
+	if !missing() {
+		return nil
+	}
+	if time.Since(session.startedAt) < restartDebounce {
+		return ErrTranscodeBusy
+	}
+	return ts.startFFmpegLocked(ctx, session, session.startSegment, client)
+}
+
 // GetSegment opens segment N of variant V for the given hash; the caller
 // closes it. Blocks up to segmentWaitTimeout waiting for the file to
 // appear, triggering a seek restart first if N falls outside the
@@ -650,7 +729,7 @@ func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant
 	if client.Public && session.slotWait.Load() {
 		return nil, ErrTranscodeBusy
 	}
-	session.mu.Lock()
+	session.lockFor(client)
 	if session.evicted {
 		session.mu.Unlock()
 		return nil, ErrSessionNotFound
@@ -860,10 +939,14 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 	defer cancelWait()
 	// Giving up on a slot is "busy, try again", unless the caller itself left
 	waitErr := func(err error) error {
-		if parent.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return ErrTranscodeBusy
+		if parent.Err() != nil {
+			return err
 		}
-		return err
+		// Gave way to the admin? The admin's own start must not be debounced.
+		if errors.Is(err, context.Canceled) {
+			s.startedAt = time.Time{}
+		}
+		return ErrTranscodeBusy
 	}
 	s.startedAt = time.Now()
 	if s.cancel != nil {
@@ -878,7 +961,18 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 	defer s.slotWait.Store(false)
 	// Public runs take a public slot first, so one sema slot always stays free for the admin
 	if client.Public {
+		arrived := s.admin.arrival()
+		go func() {
+			select {
+			case <-arrived:
+				cancelWait()
+			case <-ctx.Done():
+			}
+		}()
 		if err := ts.acquirePublic(ctx, client.Key); err != nil {
+			if errors.Is(err, ErrTranscodeBusy) {
+				return err
+			}
 			return waitErr(err)
 		}
 	}

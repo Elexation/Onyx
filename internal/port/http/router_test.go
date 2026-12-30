@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -294,13 +296,21 @@ func TestRouterTokenLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := service.NewTokenService(database.NewTokenRepo(db))
-	_, fullTok, err := tokens.Create("full", domain.ScopeFull, nil)
+	hash, err := auth.CheckPassword(context.Background(), "correct horse battery")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, uploadTok, err := tokens.Create("upload", domain.ScopeUpload, nil)
+	_, fullTok, err := tokens.Create("full", domain.ScopeFull, nil, hash)
 	if err != nil {
 		t.Fatal(err)
+	}
+	_, uploadTok, err := tokens.Create("upload", domain.ScopeUpload, nil, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A password changed mid-request must not leave a token behind that revoking them all missed
+	if _, _, err := tokens.Create("late", domain.ScopeFull, nil, "old hash"); !errors.Is(err, domain.ErrPasswordChanged) {
+		t.Errorf("token for an old password: %v, want ErrPasswordChanged", err)
 	}
 
 	ls, err := storage.NewLocalStorage(dataDir)
@@ -349,6 +359,7 @@ func TestRouterTokenLimits(t *testing.T) {
 
 	expect("create share", do("POST", "/api/shares", fullTok, `{"path":"/keep.txt"}`, nil), http.StatusForbidden)
 	expect("purge trash item", do("DELETE", "/api/trash/1", fullTok, "", nil), http.StatusForbidden)
+	expect("purge many", do("DELETE", "/api/trash/items", fullTok, `{"ids":["1"]}`, nil), http.StatusForbidden)
 	expect("empty trash", do("DELETE", "/api/trash", fullTok, "", nil), http.StatusForbidden)
 	expect("delete version", do("DELETE", "/api/versions/1", fullTok, "", nil), http.StatusForbidden)
 
@@ -359,6 +370,38 @@ func TestRouterTokenLimits(t *testing.T) {
 	expect("delete to trash", do("DELETE", "/api/files", fullTok, `{"paths":["/trashed.txt"]}`, nil), http.StatusOK)
 	if exists("trashed.txt") {
 		t.Fatal("trash delete via token did not move the file")
+	}
+
+	trashed, err := trash.List()
+	if err != nil || len(trashed) != 1 {
+		t.Fatalf("trash = %v, %v, want one item", trashed, err)
+	}
+	restoreBody := `{"items":[{"id":"` + trashed[0].ID + `","strategy":""},{"id":"gone","strategy":""}]}`
+	if err := os.WriteFile(filepath.Join(dataDir, "trashed.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expectBody := func(name string, rec *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+			t.Errorf("%s: %d %s, want %s", name, rec.Code, got, want)
+		}
+	}
+	expectBody("restore many onto a taken name", do("POST", "/api/trash/restore", "", restoreBody, nil),
+		`{"results":[{"id":"`+trashed[0].ID+`","status":"conflict"},{"id":"gone","status":"failed"}]}`)
+	expect("restore many, bad strategy", do("POST", "/api/trash/restore", "", `{"items":[{"id":"a","strategy":"merge"}]}`, nil), http.StatusBadRequest)
+	expect("restore too many", do("POST", "/api/trash/restore", "", `{"items":[`+strings.Repeat(`{"id":"a"},`, 500)+`{"id":"a"}]}`, nil), http.StatusBadRequest)
+	expect("purge none", do("DELETE", "/api/trash/items", "", `{"ids":[]}`, nil), http.StatusBadRequest)
+	keepBoth := strings.Replace(restoreBody, `"strategy":""`, `"strategy":"keepBoth"`, 1)
+	expectBody("restore many, keep both", do("POST", "/api/trash/restore", "", keepBoth, nil),
+		`{"results":[{"id":"`+trashed[0].ID+`","status":"restored"},{"id":"gone","status":"failed"}]}`)
+	if !exists("trashed (1).txt") {
+		t.Fatal("keepBoth restore did not bring the file back")
+	}
+	trash.MoveToTrash([]string{"/trashed.txt", "/trashed (1).txt"})
+	trashed, _ = trash.List()
+	expectBody("purge many", do("DELETE", "/api/trash/items", "", `{"ids":["`+trashed[0].ID+`","`+trashed[1].ID+`","gone"]}`, nil), `{"failed":[]}`)
+	if n, _ := trash.Count(); n != 0 {
+		t.Fatalf("%d items left after purging them all", n)
 	}
 
 	if err := settings.Set(domain.SettingTrashEnabled, "false"); err != nil {

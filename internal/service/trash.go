@@ -739,8 +739,10 @@ func copyIntoPlace(src, dst string) error {
 	}
 	if err != nil {
 		os.RemoveAll(tmp)
+		return err
 	}
-	return err
+	storage.SyncDir(filepath.Dir(dst))
+	return nil
 }
 
 // copyItem copies src to dst. Links are recreated, never followed, so no outside file is copied in.

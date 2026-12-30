@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,11 +17,12 @@ import (
 
 type SearchRepo interface {
 	Upsert(name, path string, isDir bool, size, modTime int64) error
-	UpsertBatch(items []database.FileEntry) error
+	SyncBatch(items []database.FileEntry) (unchanged []int64, err error)
 	Delete(path string) error
 	DeleteTree(path string) error
 	Search(ctx context.Context, query string, limit int) ([]domain.SearchResult, int, error)
-	DeleteStale(olderThan int64) (int64, error)
+	StaleIDs(olderThan int64, seen func(id int64) bool) ([]int64, error)
+	DeleteStale(ids []int64, olderThan int64) (int64, error)
 	KeepTree(path string) error
 	UpdatePath(oldPath, newPath, newName string) error
 	UpdatePathPrefix(oldPrefix, newPrefix string) error
@@ -63,10 +65,33 @@ func (idx *Indexer) Start(interval time.Duration) {
 	}()
 }
 
+const indexBatch = 500
+
+// idSet is a set of row ids, one bit each. Nil ignores adds.
+type idSet struct{ bits []uint64 }
+
+func (s *idSet) add(ids []int64) {
+	if s == nil {
+		return
+	}
+	for _, id := range ids {
+		for int(id/64) >= len(s.bits) {
+			s.bits = append(s.bits, 0)
+		}
+		s.bits[id/64] |= 1 << (id % 64)
+	}
+}
+
+func (s *idSet) has(id int64) bool {
+	return int(id/64) < len(s.bits) && s.bits[id/64]&(1<<(id%64)) != 0
+}
+
 func (idx *Indexer) scan() int {
 	scanStart := time.Now().Unix()
 	leftovers := map[string]bool{}
-	count, unread, ok := idx.walk(".", func(path string, modTime time.Time) {
+	// Unchanged rows are not rewritten, so their age alone can't show they still exist
+	seen := &idSet{}
+	count, unread, ok := idx.walk(".", seen, func(path string, modTime time.Time) {
 		if !modTime.Before(idx.started.Add(-time.Second)) { // File times are coarser than the clock
 			return
 		}
@@ -94,9 +119,7 @@ func (idx *Indexer) scan() int {
 	}
 
 	// Remove entries for files that no longer exist
-	idx.mu.Lock()
-	removed, err := idx.repo.DeleteStale(scanStart)
-	idx.mu.Unlock()
+	removed, err := idx.deleteStale(scanStart, seen)
 	if err != nil {
 		slog.Warn("search indexer: stale cleanup error", "error", err)
 	} else if removed > 0 {
@@ -109,15 +132,33 @@ func (idx *Indexer) scan() int {
 	return count
 }
 
-// walk indexes everything under root, except temp entries, which go to onTemp if set. Returns the paths it could not read, and false if a save failed.
-func (idx *Indexer) walk(root string, onTemp func(path string, modTime time.Time)) (count int, unread []string, ok bool) {
+// deleteStale removes the rows a scan started at scanStart did not see
+func (idx *Indexer) deleteStale(scanStart int64, seen *idSet) (removed int64, err error) {
+	ids, err := idx.repo.StaleIDs(scanStart, seen.has)
+	if err != nil {
+		return 0, err
+	}
+	for chunk := range slices.Chunk(ids, indexBatch) {
+		idx.mu.Lock()
+		n, err := idx.repo.DeleteStale(chunk, scanStart)
+		idx.mu.Unlock()
+		removed += n
+		if err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+// walk indexes everything under root, except temp entries, which go to onTemp if set. Rows already right go to seen. Returns the paths it could not read, and false if a save failed.
+func (idx *Indexer) walk(root string, seen *idSet, onTemp func(path string, modTime time.Time)) (count int, unread []string, ok bool) {
 	ok = true
 	var batch []database.FileEntry
 	fsys := idx.storage.FS()
 	flush := func() {
-		n, err := idx.flushBatch(fsys, batch)
+		n, err := idx.flushBatch(fsys, batch, seen)
 		if err != nil {
-			slog.Warn("search indexer: batch upsert error", "error", err)
+			slog.Warn("search indexer: batch save error", "error", err)
 			ok = false
 		}
 		if (count+n)/10000 > count/10000 {
@@ -151,7 +192,7 @@ func (idx *Indexer) walk(root string, onTemp func(path string, modTime time.Time
 		// flushBatch fills in the rest. A backslash is part of the name on Linux.
 		batch = append(batch, database.FileEntry{Name: d.Name(), Path: "/" + path})
 
-		if len(batch) >= 500 {
+		if len(batch) >= indexBatch {
 			flush()
 		}
 		return nil
@@ -170,7 +211,7 @@ func (idx *Indexer) walk(root string, onTemp func(path string, modTime time.Time
 // blocked behind them; if gen shows a Notify* landed mid-stat, the
 // verification is redone under the lock, restoring the fully linearized
 // delete-wins behavior for that rare case.
-func (idx *Indexer) flushBatch(fsys fs.FS, batch []database.FileEntry) (int, error) {
+func (idx *Indexer) flushBatch(fsys fs.FS, batch []database.FileEntry, seen *idSet) (int, error) {
 	idx.mu.Lock()
 	startGen := idx.gen
 	idx.mu.Unlock()
@@ -186,9 +227,11 @@ func (idx *Indexer) flushBatch(fsys fs.FS, batch []database.FileEntry) (int, err
 	if len(verified) == 0 {
 		return 0, nil
 	}
-	if err := idx.repo.UpsertBatch(verified); err != nil {
+	unchanged, err := idx.repo.SyncBatch(verified)
+	if err != nil {
 		return 0, err
 	}
+	seen.add(unchanged)
 	return len(verified), nil
 }
 
@@ -272,7 +315,16 @@ func (idx *Indexer) NotifyAdded(path string) {
 		return
 	}
 	idx.NotifyCreated(path, info.IsDir, info.Size, info.ModTime)
+	// A scan in progress may have missed the folder; its old rows must not count as gone
 	if info.IsDir {
-		go idx.walk(strings.TrimPrefix(path, "/"), nil)
+		idx.mu.Lock()
+		if err := idx.repo.KeepTree(path); err != nil {
+			slog.Warn("search indexer: keep added folder error", "path", path, "error", err)
+		}
+		idx.mu.Unlock()
+	}
+	// Not through a link: its contents are indexed at their own path
+	if own, err := idx.storage.Lstat(path); err == nil && own.IsDir {
+		go idx.walk(strings.TrimPrefix(path, "/"), nil, nil)
 	}
 }

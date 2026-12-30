@@ -852,6 +852,13 @@
 					Returns <strong>409</strong> if no strategy is specified and a conflict exists.
 				</p>
 
+				<h4 class="mt-5 text-sm font-semibold">Restore Several Items</h4>
+				<p class="mt-1 text-meta text-muted-foreground">
+					<code class="font-mono">POST /api/trash/restore</code>: Maximum 500 items per request.
+					Each one takes an optional <code class="font-mono">strategy</code>, as above.
+				</p>
+				{@render codeBlock('// Request\n{ "items": [{ "id": "a1b2c3d4", "strategy": "keepBoth" }, { "id": "e5f6g7h8" }] }\n\n// Response: restored, skipped, conflict or failed\n{\n  "results": [\n    { "id": "a1b2c3d4", "status": "restored" },\n    { "id": "e5f6g7h8", "status": "conflict" }\n  ]\n}', "trash-restore-many-resp")}
+
 				<h4 class="mt-5 text-sm font-semibold">Check Restore Conflicts</h4>
 				<p class="mt-1 text-meta text-muted-foreground">
 					<code class="font-mono">POST /api/trash/check-restore-conflicts</code>
@@ -868,6 +875,13 @@
 					single trashed item. Browser session only; tokens get <strong>403</strong>.
 				</p>
 				{@render codeBlock('{ "status": "deleted" }', "trash-purge-resp")}
+
+				<h4 class="mt-5 text-sm font-semibold">Permanently Delete Several Items</h4>
+				<p class="mt-1 text-meta text-muted-foreground">
+					<code class="font-mono">DELETE /api/trash/items</code>: Maximum 500 IDs per request. Returns
+					the IDs that could not be deleted. Browser session only; tokens get <strong>403</strong>.
+				</p>
+				{@render codeBlock('// Request\n{ "ids": ["a1b2c3d4", "e5f6g7h8"] }\n\n// Response\n{ "failed": [] }', "trash-purge-many-resp")}
 
 				<h4 class="mt-5 text-sm font-semibold">Empty Trash</h4>
 				<p class="mt-1 text-meta text-muted-foreground">

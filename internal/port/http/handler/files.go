@@ -50,6 +50,10 @@ func NewFileHandler(files *service.FileService) *FileHandler {
 func (h *FileHandler) List(w http.ResponseWriter, r *http.Request) {
 	filePath := extractWildcard(r, "/api/files")
 	showHidden := r.URL.Query().Get("showHidden") == "true"
+	// The browser follows to the real path, or versions and shares would split between two paths
+	if real, ok := h.files.FolderBehindLink(filePath); ok {
+		filePath = real
+	}
 
 	info, err := h.files.GetFileInfo(filePath)
 	if err != nil {
@@ -246,6 +250,9 @@ func (h *FileHandler) DownloadZip(w http.ResponseWriter, r *http.Request) {
 		}
 		cleaned := "/" + filepath.ToSlash(fpClean)
 		paths[i] = cleaned
+		if _, ok := h.files.FolderBehindLink(cleaned); ok {
+			continue
+		}
 		if _, err := h.files.GetFileInfo(cleaned); err != nil {
 			writeFileError(w, err)
 			return

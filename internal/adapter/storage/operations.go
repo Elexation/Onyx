@@ -91,8 +91,9 @@ func (s *LocalStorage) moveLocked(p, dst string) OpResult {
 	err := s.root.Rename(p, dst)
 	if err != nil && IsCrossDevice(err) {
 		// Cross-device: copy then delete original
-		err = s.copyOne(context.Background(), p, dst)
+		err = s.copyOne(context.Background(), p, dst, true)
 		if err == nil {
+			SyncDir(filepath.Join(s.dataPath, path.Dir(dst)))
 			err = s.root.RemoveAll(p)
 		}
 	}
@@ -138,7 +139,7 @@ func (s *LocalStorage) copyLocked(ctx context.Context, p, want string) OpResult 
 			unlock()
 			continue
 		}
-		err = s.copyOne(ctx, p, dst)
+		err = s.copyOne(ctx, p, dst, false)
 		unlock()
 		res := OpResult{Path: "/" + dst, Success: err == nil}
 		if err != nil {
@@ -270,19 +271,21 @@ type OpResult struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// copyOne copies a single file or directory recursively from src to dst.
-func (s *LocalStorage) copyOne(ctx context.Context, src, dst string) error {
+// copyOne copies a single file or directory recursively from src to dst. durable forces a folder's files to disk
+// first, for callers that delete the original.
+func (s *LocalStorage) copyOne(ctx context.Context, src, dst string, durable bool) error {
 	info, err := s.root.Lstat(src)
 	if err != nil {
 		return err
 	}
 
 	if !info.IsDir() {
-		return s.copyFile(ctx, src, dst, info.Mode())
+		return s.copyFile(ctx, src, dst, info.Mode(), s.WriteFile)
 	}
 	// Build under a temp name so a failed copy leaves no partial folder
 	tmp := path.Join(path.Dir(dst), TempName())
-	if err = s.copyDir(ctx, src, tmp); err == nil {
+	write := func(p string, r io.Reader) error { return s.writeNew(p, r, durable) }
+	if err = s.copyDir(ctx, src, tmp, write); err == nil {
 		err = s.root.Rename(tmp, dst)
 	}
 	if err != nil {
@@ -291,9 +294,8 @@ func (s *LocalStorage) copyOne(ctx context.Context, src, dst string) error {
 	return err
 }
 
-// copyFile streams a single file from src to dst via WriteFile, keeping
-// the atomic temp+rename write invariant.
-func (s *LocalStorage) copyFile(ctx context.Context, src, dst string, mode os.FileMode) error {
+// copyFile copies a single file from src to dst, storing its content with write.
+func (s *LocalStorage) copyFile(ctx context.Context, src, dst string, mode os.FileMode, write writeFunc) error {
 	if s.isLink(src, mode) {
 		if mode&os.ModeIrregular != 0 {
 			return CopyJunction(filepath.Join(s.dataPath, src), filepath.Join(s.dataPath, dst))
@@ -318,7 +320,35 @@ func (s *LocalStorage) copyFile(ctx context.Context, src, dst string, mode os.Fi
 	}
 	defer srcFile.Close()
 
-	return s.WriteFile(dst, ContextReader(ctx, srcFile))
+	return write(dst, ContextReader(ctx, srcFile))
+}
+
+// SyncDir forces a finished rename in dir to disk, before the original is deleted. No-op where folders can't be synced.
+func SyncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+}
+
+type writeFunc func(p string, r io.Reader) error
+
+// writeNew writes a file straight to its name. Only for a folder still under a temp name, which hides partial files.
+func (s *LocalStorage) writeNew(p string, r io.Reader, durable bool) error {
+	f, err := s.root.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
+	if err != nil {
+		return fmt.Errorf("create: %w", err)
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, r); err != nil {
+		return fmt.Errorf("write data: %w", err)
+	}
+	if durable {
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("sync: %w", err)
+		}
+	}
+	return f.Close()
 }
 
 // ContextReader fails reads once ctx ends
@@ -339,7 +369,7 @@ func (c *contextReader) Read(p []byte) (int, error) {
 }
 
 // copyDir recursively copies a directory tree from src to dst.
-func (s *LocalStorage) copyDir(ctx context.Context, src, dst string) error {
+func (s *LocalStorage) copyDir(ctx context.Context, src, dst string, write writeFunc) error {
 	if err := s.root.Mkdir(dst, 0755); err != nil {
 		return fmt.Errorf("mkdir %q: %w", dst, err)
 	}
@@ -360,11 +390,11 @@ func (s *LocalStorage) copyDir(ctx context.Context, src, dst string) error {
 		dstChild := path.Join(dst, entry.Name())
 
 		if entry.IsDir() {
-			if err := s.copyDir(ctx, srcChild, dstChild); err != nil {
+			if err := s.copyDir(ctx, srcChild, dstChild, write); err != nil {
 				return err
 			}
 		} else {
-			if err := s.copyFile(ctx, srcChild, dstChild, entry.Type()); err != nil {
+			if err := s.copyFile(ctx, srcChild, dstChild, entry.Type(), write); err != nil {
 				return err
 			}
 		}

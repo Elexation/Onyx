@@ -471,7 +471,9 @@ func TestScanRemovesOldTempsOnly(t *testing.T) {
 
 type failingSearchRepo struct{ SearchRepo }
 
-func (failingSearchRepo) UpsertBatch([]database.FileEntry) error { return errors.New("busy") }
+func (failingSearchRepo) SyncBatch([]database.FileEntry) ([]int64, error) {
+	return nil, errors.New("busy")
+}
 
 func TestFailedScanKeepsIndex(t *testing.T) {
 	h := newHistory(t)
@@ -483,5 +485,110 @@ func TestFailedScanKeepsIndex(t *testing.T) {
 	idx.scan()
 	if _, total, _ := h.search.Search(t.Context(), "needle", 10); total != 1 {
 		t.Errorf("index has %d entries after a failed scan, want 1", total)
+	}
+}
+
+// writesRepo counts the rows a scan rewrites
+type writesRepo struct {
+	SearchRepo
+	written int
+	during  func()
+}
+
+func (r *writesRepo) SyncBatch(items []database.FileEntry) ([]int64, error) {
+	unchanged, err := r.SearchRepo.SyncBatch(items)
+	r.written += len(items) - len(unchanged)
+	return unchanged, err
+}
+
+func (r *writesRepo) StaleIDs(olderThan int64, seen func(int64) bool) ([]int64, error) {
+	ids, err := r.SearchRepo.StaleIDs(olderThan, seen)
+	r.during()
+	return ids, err
+}
+
+func TestRescanWritesOnlyChanges(t *testing.T) {
+	h := newHistory(t)
+	for _, p := range []string{"/d/same.txt", "/d/grows.txt", "/d/gone.txt", "/d/back.txt"} {
+		h.write(p, "x")
+	}
+	idx := h.trash.indexer
+	idx.scan()
+	time.Sleep(1100 * time.Millisecond) // indexed_at has one-second steps
+
+	repo := &writesRepo{SearchRepo: idx.repo, during: func() {}}
+	idx.repo = repo
+	idx.scan()
+	if repo.written != 0 {
+		t.Errorf("a scan with nothing new wrote %d rows", repo.written)
+	}
+
+	h.write("/d/grows.txt", "longer")
+	for _, name := range []string{"gone", "back"} {
+		if err := os.Remove(h.path("/d/" + name + ".txt")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Comes back after the scan listed it as gone
+	repo.during = func() { idx.NotifyCreated("/d/back.txt", false, 1, 1) }
+	idx.scan()
+	for name, want := range map[string]int{"same": 1, "grows": 1, "gone": 0, "back": 1} {
+		if _, total, err := h.search.Search(t.Context(), name, 10); err != nil || total != want {
+			t.Errorf("search for %s found %d, %v, want %d", name, total, err, want)
+		}
+	}
+	if repo.written == 0 {
+		t.Error("the changed file was not written")
+	}
+}
+
+func TestFolderBackDuringScanStaysIndexed(t *testing.T) {
+	h := newHistory(t)
+	h.write("/d/kid.txt", "x")
+	idx := h.trash.indexer
+	idx.scan()
+	time.Sleep(1100 * time.Millisecond) // indexed_at has one-second steps
+	away := filepath.Join(h.dir, "away")
+	if err := os.Rename(h.path("/d"), away); err != nil {
+		t.Fatal(err)
+	}
+	idx.repo = &writesRepo{SearchRepo: idx.repo, during: func() {
+		if err := os.Rename(away, h.path("/d")); err != nil {
+			t.Fatal(err)
+		}
+		idx.NotifyAdded("/d")
+	}}
+	idx.scan()
+	if _, total, err := h.search.Search(t.Context(), "kid", 10); err != nil || total != 1 {
+		t.Errorf("found %d, %v, want the file that came back", total, err)
+	}
+}
+
+func TestLinkedFolderBookkeepingUsesRealPath(t *testing.T) {
+	h := newHistory(t)
+	h.write("/real/x", "x")
+	h.versioned("/a.txt", "old")
+	if err := os.Symlink("real", h.path("/link")); err != nil {
+		t.Skipf("symlinks not available here: %v", err)
+	}
+	if res, err := h.files.Move([]string{"/link"}, "/link"); err != nil || res[0].Success {
+		t.Errorf("link moved into its own target: %+v, %v", res, err)
+	}
+	if res, err := h.files.Move([]string{"/a.txt"}, "/link"); err != nil || !res[0].Success {
+		t.Fatalf("move: %+v, %v", res, err)
+	}
+	h.wantVersions("/real/a.txt", "old")
+
+	settings := NewSettingsService(&stubSettingsRepo{})
+	if err := settings.Set(domain.SettingSharesEnabled, "true"); err != nil {
+		t.Fatal(err)
+	}
+	shares := NewShareService(database.NewShareRepo(h.db), settings, h.files)
+	link, _, err := shares.Create("/link", true, nil, "")
+	if err != nil || link.FilePath != "/real" {
+		t.Fatalf("share: %+v, %v, want path /real", link, err)
+	}
+	if got, err := shares.GetByPath("/link"); err != nil || got == nil {
+		t.Errorf("share not found through the link: %v", err)
 	}
 }

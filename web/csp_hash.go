@@ -2,4 +2,4 @@
 
 package web
 
-const ScriptHash = "'sha256-ygdXcQFunCn0IdEFyoL8yIGSh3AKI5QJvnBv8lYXx3g='"
+const ScriptHash = "'sha256-oMFj4MZKorVov4TIrSLPKjhT6ytorRFdZ80z2iPTf/I='"

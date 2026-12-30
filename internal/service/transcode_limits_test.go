@@ -94,6 +94,68 @@ func TestVisitorRefusedWhileRunWaitsForSlot(t *testing.T) {
 	}
 }
 
+// The admin opening a video must end a visitor's wait for a slot on it, and not be debounced by that wait
+func TestAdminEndsVisitorSlotWait(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	ts.publicSema <- struct{}{}
+	s := segmentSession(t, ts, 0, 0)
+	close(s.runDone)
+	visitor := make(chan error, 1)
+	go func() {
+		_, err := ts.GetSegment(context.Background(), "h", 0, 5, TranscodeClient{Public: true, Key: "visitor"})
+		visitor <- err
+	}()
+	waitUntil(t, s.slotWait.Load)
+
+	// Both real slots taken, so the admin's start stops at its own wait and never runs ffmpeg
+	ts.sema <- struct{}{}
+	ts.sema <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := ts.GetSegment(ctx, "h", 0, 5, TranscodeClient{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("admin got %v, want to reach its own slot wait", err)
+	}
+	select {
+	case err := <-visitor:
+		if !errors.Is(err, ErrTranscodeBusy) {
+			t.Fatalf("visitor got %v, want ErrTranscodeBusy", err)
+		}
+	default:
+		t.Fatal("visitor is still waiting")
+	}
+	if n := ts.clientRuns["visitor"]; n != 0 {
+		t.Fatalf("visitor still counts %d runs", n)
+	}
+}
+
+// The init file is asked for first, so that request must revive a dead run and also end a visitor's wait
+func TestInitRequestRevivesDeadRun(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	ts.publicSema <- struct{}{}
+	ts.sema <- struct{}{}
+	ts.sema <- struct{}{}
+	s := segmentSession(t, ts, 0, 0)
+	if err := ts.ResumeWithoutInit(t.Context(), s, 0, TranscodeClient{}); err != nil {
+		t.Fatalf("active run: %v", err)
+	}
+	close(s.runDone)
+	visitor := make(chan error, 1)
+	go func() {
+		visitor <- ts.ResumeWithoutInit(context.Background(), s, 0, TranscodeClient{Public: true, Key: "visitor"})
+	}()
+	waitUntil(t, s.slotWait.Load)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	// No slot is free, so reaching the admin's own wait shows it tried to start
+	if err := ts.ResumeWithoutInit(ctx, s, 0, TranscodeClient{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("admin got %v, want to reach its own slot wait", err)
+	}
+	if err := <-visitor; !errors.Is(err, ErrTranscodeBusy) {
+		t.Fatalf("visitor got %v, want ErrTranscodeBusy", err)
+	}
+}
+
 func TestPublicTranscodesCappedPerClient(t *testing.T) {
 	ts := newLimitTestService(t, 8)
 	for i := 0; i < maxClientTranscodes; i++ {

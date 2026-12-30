@@ -130,6 +130,8 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 			r.Get("/", trashHandler.List)
 			r.Get("/count", trashHandler.Count)
 			r.With(trashRL.Middleware).Post("/check-restore-conflicts", trashHandler.CheckRestoreConflicts)
+			r.With(trashRL.Middleware, fileOpCL.Middleware).Post("/restore", trashHandler.RestoreMany)
+			r.With(trashRL.Middleware, fileOpCL.Middleware).Delete("/items", trashHandler.PermanentDeleteMany)
 			r.With(trashRL.Middleware).Post("/{id}/restore", trashHandler.Restore)
 			r.With(trashRL.Middleware).Delete("/{id}", trashHandler.PermanentDelete)
 			r.With(trashRL.Middleware).Delete("/", trashHandler.EmptyTrash)

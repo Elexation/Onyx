@@ -57,23 +57,25 @@ func (h *TokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "incorrect password"})
 		return
 	}
-	valid, err := h.auth.CheckPassword(r.Context(), req.Password)
+	passwordHash, err := h.auth.CheckPassword(r.Context(), req.Password)
 	if err != nil {
 		slog.Warn("token create: password check failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create token"})
 		return
 	}
-	if !valid {
+	if passwordHash == "" {
 		slog.Info("security_event", "event", "token_create_password_rejected")
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "incorrect password"})
 		return
 	}
 	h.rl.RecordSuccess(r)
 
-	tok, fullToken, err := h.tokens.Create(req.Name, req.Scope, req.ExpiresAt)
+	tok, fullToken, err := h.tokens.Create(req.Name, req.Scope, req.ExpiresAt, passwordHash)
 	if err != nil {
 		msg := err.Error()
 		switch {
+		case errors.Is(err, domain.ErrPasswordChanged):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "incorrect password"})
 		case errors.Is(err, service.ErrTokenLimit):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": msg})
 		case msg == "expiration must be in the future":

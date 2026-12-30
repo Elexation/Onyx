@@ -21,9 +21,13 @@ func CopyJunction(src, dst string) error {
 	if err := os.Mkdir(dst, 0755); err != nil {
 		return err
 	}
-	return withReparsePoint(dst, windows.GENERIC_WRITE, func(h windows.Handle) error {
+	err = withReparsePoint(dst, windows.GENERIC_WRITE, func(h windows.Handle) error {
 		return windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], n, nil, 0, &n, nil)
 	})
+	if err != nil {
+		os.Remove(dst)
+	}
+	return err
 }
 
 // withReparsePoint opens the junction itself, not its target

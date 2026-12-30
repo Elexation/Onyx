@@ -12,15 +12,18 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Elexation/onyx/internal/domain"
+	"github.com/Elexation/onyx/internal/port/http/middleware"
 	"github.com/Elexation/onyx/internal/service"
 )
 
 type TokenHandler struct {
 	tokens *service.TokenService
+	auth   *service.AuthService
+	rl     *middleware.RateLimiter
 }
 
-func NewTokenHandler(tokens *service.TokenService) *TokenHandler {
-	return &TokenHandler{tokens: tokens}
+func NewTokenHandler(tokens *service.TokenService, auth *service.AuthService, rl *middleware.RateLimiter) *TokenHandler {
+	return &TokenHandler{tokens: tokens, auth: auth, rl: rl}
 }
 
 // Create handles POST /api/tokens
@@ -29,6 +32,7 @@ func (h *TokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Name      string `json:"name"`
 		Scope     string `json:"scope"`
 		ExpiresAt *int64 `json:"expiresAt"`
+		Password  string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
@@ -47,6 +51,24 @@ func (h *TokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid scope"})
 		return
 	}
+
+	// A token outlives the session, so a hijacked session alone must not be able to make one
+	if len(req.Password) > 1024 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "incorrect password"})
+		return
+	}
+	valid, err := h.auth.CheckPassword(r.Context(), req.Password)
+	if err != nil {
+		slog.Warn("token create: password check failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create token"})
+		return
+	}
+	if !valid {
+		slog.Info("security_event", "event", "token_create_password_rejected")
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "incorrect password"})
+		return
+	}
+	h.rl.RecordSuccess(r)
 
 	tok, fullToken, err := h.tokens.Create(req.Name, req.Scope, req.ExpiresAt)
 	if err != nil {

@@ -37,7 +37,8 @@ function rectsOverlap(a: Rect, b: Rect): boolean {
 }
 
 function isOnInteractive(target: EventTarget | null): boolean {
-	if (!(target instanceof HTMLElement)) return false;
+	// Element, not HTMLElement: icons are SVG
+	if (!(target instanceof Element)) return false;
 	return target.closest(
 		'[role="gridcell"], [role="row"], button, a, input, label, [data-bits-menu-content]',
 	) !== null;
@@ -189,12 +190,13 @@ export function setupMarquee(scrollEl: HTMLDivElement, params: MarqueeParams): (
 
 	function computeScrollSpeed(clientY: number) {
 		const rect = scrollEl.getBoundingClientRect();
-		const distFromTop = clientY - rect.top;
-		const distFromBottom = rect.bottom - clientY;
+		// Past the edge counts as at it
+		const distFromTop = Math.max(0, clientY - rect.top);
+		const distFromBottom = Math.max(0, rect.bottom - clientY);
 
-		if (distFromTop < EDGE_ZONE && distFromTop >= 0) {
+		if (distFromTop < EDGE_ZONE) {
 			scrollSpeed = -MAX_SCROLL_SPEED * (1 - distFromTop / EDGE_ZONE);
-		} else if (distFromBottom < EDGE_ZONE && distFromBottom >= 0) {
+		} else if (distFromBottom < EDGE_ZONE) {
 			scrollSpeed = MAX_SCROLL_SPEED * (1 - distFromBottom / EDGE_ZONE);
 		} else {
 			scrollSpeed = 0;
@@ -241,7 +243,8 @@ export function setupMarquee(scrollEl: HTMLDivElement, params: MarqueeParams): (
 		const wasActivated = activated;
 		cleanup();
 
-		if (wasActivated) {
+		// A cancelled drag is followed by no click to swallow
+		if (wasActivated && e.type === "pointerup") {
 			scrollEl.addEventListener("click", suppressClick, { capture: true, once: true });
 		}
 	}

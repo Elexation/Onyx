@@ -25,6 +25,7 @@
 	let name = $state("");
 	let scope = $state<string>("full");
 	let expiryOption = $state<string>("90");
+	let password = $state("");
 	let submitting = $state(false);
 	let createdToken = $state<PersonalAccessToken | null>(null);
 	let closeEnabled = $state(false);
@@ -36,8 +37,8 @@
 
 	const scopeOptions: { value: TokenScope; label: string; description: string }[] = [
 		{ value: "read", label: "Read-only", description: "GET requests only: listing, download, preview" },
-		{ value: "upload", label: "Upload + list", description: "Directory listing, upload, mkdir" },
-		{ value: "full", label: "Full access", description: "All file operations (cannot manage tokens/settings)" },
+		{ value: "upload", label: "Upload + list", description: "Upload and create folders, and read everything: list, download and preview any file" },
+		{ value: "full", label: "Full access", description: "Read, upload, move, rename and trash. Can't delete permanently, create share links, or change settings and tokens" },
 	];
 
 	const expiryOptions: { value: string; label: string }[] = [
@@ -64,6 +65,7 @@
 			name = "";
 			scope = "full";
 			expiryOption = "90";
+			password = "";
 			submitting = false;
 			createdToken = null;
 			closeEnabled = false;
@@ -98,7 +100,8 @@
 
 		submitting = true;
 		try {
-			const tok = await createToken({ name: trimmed, scope: scope as TokenScope, expiresAt });
+			const tok = await createToken({ name: trimmed, scope: scope as TokenScope, expiresAt, password });
+			password = "";
 			createdToken = tok;
 			oncreated?.(tok);
 			toast.success("Token created");
@@ -236,13 +239,23 @@
 						</Select.Content>
 					</Select.Root>
 				</div>
+
+				<div class="space-y-2">
+					<Label for="token-password">Your password</Label>
+					<Input
+						id="token-password"
+						type="password"
+						autocomplete="current-password"
+						bind:value={password}
+					/>
+				</div>
 			</div>
 
 			<Dialog.Footer>
 				<Button variant="outline" onclick={() => (open = false)} disabled={submitting}>
 					Cancel
 				</Button>
-				<Button onclick={submit} loading={submitting} disabled={!name.trim()}>
+				<Button onclick={submit} loading={submitting} disabled={!name.trim() || !password}>
 					{submitting ? "Creating…" : "Create Token"}
 				</Button>
 			</Dialog.Footer>

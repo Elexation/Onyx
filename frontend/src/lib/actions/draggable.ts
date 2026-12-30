@@ -10,6 +10,7 @@ interface DraggableParams {
 
 export const draggable: Action<HTMLElement, DraggableParams> = (node, params) => {
 	let current = params;
+	let dragging = false;
 
 	function onDragStart(e: DragEvent) {
 		if (!e.dataTransfer) return;
@@ -48,9 +49,11 @@ export const draggable: Action<HTMLElement, DraggableParams> = (node, params) =>
 
 		// Add a class to the body so other components can detect an internal drag
 		document.body.classList.add("onyx-internal-drag");
+		dragging = true;
 	}
 
 	function onDragEnd() {
+		dragging = false;
 		document.body.classList.remove("onyx-internal-drag");
 	}
 
@@ -64,7 +67,8 @@ export const draggable: Action<HTMLElement, DraggableParams> = (node, params) =>
 		},
 		destroy() {
 			node.removeEventListener("dragstart", onDragStart);
-			node.removeEventListener("dragend", onDragEnd);
+			// A row scrolled away mid-drag still gets dragend, which must clear the body class
+			if (!dragging) node.removeEventListener("dragend", onDragEnd);
 			node.draggable = false;
 		},
 	};

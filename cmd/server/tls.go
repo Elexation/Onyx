@@ -11,8 +11,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"net"
@@ -31,17 +33,20 @@ func resolveTLS(settings *service.SettingsService, configDir string) (enabled bo
 	envOverrides = map[string]string{}
 
 	if v := os.Getenv("ONYX_HTTPS"); v != "" {
-		enabled = v == "true"
+		enabled = envBool("ONYX_HTTPS")
 		envOverrides[domain.SettingServerTLSEnabled] = "ONYX_HTTPS"
 	} else if v := os.Getenv("ONYX_TLS"); v != "" {
 		slog.Warn("ONYX_TLS is deprecated, use ONYX_HTTPS instead")
-		enabled = v == "true"
+		enabled = envBool("ONYX_TLS")
 		envOverrides[domain.SettingServerTLSEnabled] = "ONYX_TLS"
 	} else {
 		v, err := settings.Get(domain.SettingServerTLSEnabled)
-		if err == nil {
-			enabled = v == "true"
+		if err != nil {
+			// Falling back to plain HTTP would send the password in the clear
+			slog.Error("cannot read the HTTPS setting", "error", err)
+			os.Exit(1)
 		}
+		enabled = v == "true"
 	}
 
 	if !enabled {
@@ -68,6 +73,10 @@ func ensureSelfSignedCert(certFile, keyFile string) error {
 	_, keyErr := os.Stat(keyFile)
 	if certErr == nil && keyErr == nil {
 		return nil
+	}
+	// Never write over half a pair: the other half may be the owner's own
+	if !errors.Is(certErr, fs.ErrNotExist) || !errors.Is(keyErr, fs.ErrNotExist) {
+		return fmt.Errorf("only one of %s and %s is usable; restore the other, or delete both to generate a new pair", certFile, keyFile)
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

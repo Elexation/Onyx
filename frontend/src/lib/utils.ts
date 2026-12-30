@@ -22,6 +22,11 @@ export function filesRoute(path: string): string {
 	return trimmed ? `/files/${encodeFilePath(trimmed)}` : "/files";
 }
 
+// Key file row by path. Add index for unreadable names, which can match.
+export function rowKey(path: string, index: number): string {
+	return path.includes("\ufffd") ? `${path}:${index}` : path;
+}
+
 export function basename(path: string): string {
 	return path.split("/").pop() ?? "";
 }

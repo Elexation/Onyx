@@ -1,7 +1,7 @@
 import { goto } from "$app/navigation";
 
 let csrfToken = "";
-let onUnauthorized: (() => void) | null = null;
+let onUnauthorized: ((notice?: string) => void) | null = null;
 
 export function setCsrfToken(token: string) {
 	csrfToken = token;
@@ -12,12 +12,19 @@ export function getCsrfToken(): string {
 }
 
 // auth.svelte.ts registers here (it imports this module, so no direct import back)
-export function setUnauthorizedHandler(fn: () => void) {
+export function setUnauthorizedHandler(fn: (notice?: string) => void) {
 	onUnauthorized = fn;
 }
 
+// Drop the dead session and go to sign-in, which shows notice
+export async function endSession(notice?: string) {
+	// Clear auth first, or the root layout bounces /login straight back to /files
+	onUnauthorized?.(notice);
+	await goto("/login");
+}
+
 // Re-read the session's CSRF token, e.g. after another tab logged in again. False if none.
-async function refreshCsrfToken(): Promise<boolean> {
+export async function refreshCsrfToken(): Promise<boolean> {
 	try {
 		const res = await fetch("/api/auth/status", { credentials: "include" });
 		if (!res.ok) return false;
@@ -27,6 +34,18 @@ async function refreshCsrfToken(): Promise<boolean> {
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+// Run fn, waiting and retrying while the server says 429
+export async function paced<T>(fn: () => Promise<T>): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await fn();
+		} catch (e) {
+			if ((e as { status?: number })?.status !== 429 || attempt >= 5) throw e;
+			await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+		}
 	}
 }
 
@@ -48,10 +67,9 @@ export async function request<T>(method: string, path: string, body?: unknown, r
 
 	const res = await fetch(path, opts);
 
-	if (res.status === 401 && !path.startsWith("/api/auth/")) {
-		// Clear auth first, or the root layout bounces /login straight back to /files
-		onUnauthorized?.();
-		await goto("/login");
+	// A wrong password there is a 400, so change-password can only 401 on a dead session
+	if (res.status === 401 && (!path.startsWith("/api/auth/") || path === "/api/auth/change-password")) {
+		await endSession();
 		throw new Error("unauthorized");
 	}
 

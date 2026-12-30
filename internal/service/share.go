@@ -38,6 +38,7 @@ type ShareRepo interface {
 // FileService satisfies this implicitly.
 type SharePathChecker interface {
 	GetFileInfo(filePath string) (*domain.FileInfo, error)
+	ListDirectory(dirPath string, showHidden bool) ([]domain.FileInfo, error)
 }
 
 type ShareService struct {
@@ -186,15 +187,9 @@ func (s *ShareService) Validate(token string) (*domain.ShareLink, *string, error
 		return nil, nil, nil
 	}
 
-	// Defensive orphan check: covers OS-level deletes that bypassed the
-	// cascade hooks (file removed via SFTP, etc.). Stat is cheap; the
-	// uniform 403/404 elsewhere keeps us from being a token oracle.
-	if _, statErr := s.files.GetFileInfo(link.FilePath); statErr != nil && errors.Is(statErr, os.ErrNotExist) {
-		if delErr := s.repo.Delete(link.ID); delErr != nil {
-			slog.Warn("share validate: failed to delete orphan", "id", link.ID, "path", link.FilePath, "error", delErr)
-		} else {
-			recordIf(s.events, "share.changed", ShareChangedPayload{Kind: "orphaned", ID: link.ID})
-		}
+	// Missing now does not mean gone: the file may be mid-rename or on an unmounted disk, and a deleted link can't be
+	// recreated. SweepOrphans does the cleanup.
+	if _, statErr := s.files.GetFileInfo(link.FilePath); errors.Is(statErr, os.ErrNotExist) {
 		return nil, nil, nil
 	}
 
@@ -355,10 +350,15 @@ func (s *ShareService) SweepOrphans() (int, error) {
 		}
 		// Only delete on confirmed non-existence. Transient errors (EACCES
 		// from a backup tool, EBUSY on Windows during AV scan, EIO on a
-		// flaky disk, an unmounted backing store at boot) must not nuke
-		// share rows: share tokens are credentials with no recovery.
+		// flaky disk) must not nuke share rows: share tokens are credentials
+		// with no recovery.
 		if !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("share sweep: stat error, skipping (not deleted)", "id", link.ID, "path", link.FilePath, "error", err)
+			continue
+		}
+		// An unmounted disk leaves a missing or empty folder
+		if siblings, err := s.files.ListDirectory(path.Dir(link.FilePath), true); err != nil || len(siblings) == 0 {
+			slog.Warn("share sweep: target missing with its whole folder, skipping (not deleted)", "id", link.ID, "path", link.FilePath)
 			continue
 		}
 		if delErr := s.repo.Delete(link.ID); delErr != nil {

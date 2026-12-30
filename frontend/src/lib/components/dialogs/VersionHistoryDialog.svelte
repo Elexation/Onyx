@@ -26,30 +26,34 @@
 
 	// The server snapshots the current file before a restore, but skips files over this cap
 	const restoreNote = $derived(
-		versioningEnabled.maxFileSize > 0
+		!versioningEnabled.enabled
+			? "Versioning is off, so the current file is not saved first."
+			: versioningEnabled.maxFileSize > 0
 			? `The current file is saved as a version first, unless it is over ${formatFileSize(versioningEnabled.maxFileSize)}.`
 			: "The current file is saved as a version first.",
 	);
 
-	async function load() {
-		if (!path) return;
+	async function load(isStale: () => boolean) {
 		loading = true;
+		versions = [];
 		try {
 			const res = await listVersions(path);
-			versions = res.items;
+			if (!isStale()) versions = res.items;
 		} catch (e) {
-			toast.error(e instanceof Error ? e.message : "Failed to load versions");
-			versions = [];
+			if (!isStale()) toast.error(e instanceof Error ? e.message : "Failed to load versions");
 		} finally {
-			loading = false;
+			if (!isStale()) loading = false;
 		}
 	}
 
 	$effect(() => {
-		if (open && path) {
-			confirming = null;
-			load();
-		}
+		if (!open || !path) return;
+		// A slow reply for the last file must not fill this one's list
+		let stale = false;
+		confirming = null;
+		load(() => stale);
+		versioningEnabled.refresh();
+		return () => { stale = true; };
 	});
 
 	async function handleRestore(v: FileVersion) {
@@ -85,7 +89,12 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content class="sm:max-w-lg">
+	<Dialog.Content
+		class="sm:max-w-lg"
+		escapeKeydownBehavior={busy ? "ignore" : "close"}
+		interactOutsideBehavior={busy ? "ignore" : "close"}
+		showCloseButton={!busy}
+	>
 		<Dialog.Header>
 			<Dialog.Title>Version history</Dialog.Title>
 			<Dialog.Description>Previous versions of {fileName}</Dialog.Description>
@@ -149,7 +158,7 @@
 		</div>
 
 		<Dialog.Footer>
-			<Button variant="outline" onclick={() => (open = false)}>Close</Button>
+			<Button variant="outline" disabled={busy !== null} onclick={() => (open = false)}>Close</Button>
 		</Dialog.Footer>
 	</Dialog.Content>
 </Dialog.Root>

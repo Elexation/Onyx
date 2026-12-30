@@ -55,6 +55,10 @@ func (r *fakeTrashRepo) Delete(id string) error {
 	return nil
 }
 
+func (r *fakeTrashRepo) DeleteRestored(item *domain.TrashItem, _ string) error {
+	return r.Delete(item.ID)
+}
+
 func (r *fakeTrashRepo) DeleteAll() ([]domain.TrashItem, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -222,9 +226,10 @@ func TestRestore_KeepBoth_Chained(t *testing.T) {
 }
 
 func TestRestore_Replace_DisplacesExistingToTrash(t *testing.T) {
-	trash, dataDir, _, repo, rec := setupTrashTest(t)
+	trash, dataDir, trashDir, repo, rec := setupTrashTest(t)
 
 	id := trashFile(t, trash, dataDir, "foo.txt", []byte("trashed-v1"))
+	rec.events = nil
 
 	if err := os.WriteFile(filepath.Join(dataDir, "foo.txt"), []byte("existing-v2"), 0o644); err != nil {
 		t.Fatalf("recreate: %v", err)
@@ -251,6 +256,9 @@ func TestRestore_Replace_DisplacesExistingToTrash(t *testing.T) {
 	if items[0].OriginalPath != "/foo.txt" {
 		t.Errorf("displaced item OriginalPath = %q, want /foo.txt", items[0].OriginalPath)
 	}
+	if b, _ := os.ReadFile(filepath.Join(trashDir, items[0].TrashPath)); string(b) != "existing-v2" {
+		t.Errorf("replaced file's content in trash = %q, want existing-v2", b)
+	}
 	if items[0].ID == id {
 		t.Errorf("displaced item kept original id; should have new id")
 	}
@@ -274,6 +282,9 @@ func TestRestore_Replace_DisplacesExistingToTrash(t *testing.T) {
 	}
 	if !hasRestore {
 		t.Error("expected trash.changed:restore for restored item")
+	}
+	if files := rec.byType("file.changed"); len(files) == 0 || files[len(files)-1].Payload.(FileChangedPayload).Kind != "create" {
+		t.Errorf("last file.changed is not the restored file: %+v", files)
 	}
 }
 
@@ -385,7 +396,7 @@ func TestEmptyTrash_DoesNotCascadeShareDelete(t *testing.T) {
 	// Reset call log so we only assert against the EmptyTrash path.
 	cleaner.calls = nil
 
-	if err := trash.EmptyTrash(); err != nil {
+	if _, err := trash.EmptyTrash(); err != nil {
 		t.Fatalf("empty trash: %v", err)
 	}
 
@@ -445,7 +456,7 @@ func TestCheckRestoreConflicts_FiltersNonConflicts(t *testing.T) {
 
 func TestTrashBlobName_FitsNameMaxAndDropsBackslash(t *testing.T) {
 	id := strings.Repeat("a", 32)
-	name := trashBlobName(id, strings.Repeat("é", 200)+`\x.txt`)
+	name := trashBlobName(id, `\`+strings.Repeat("é", 200)+".txt")
 	if len(name) > 255 {
 		t.Fatalf("name is %d bytes, want <= 255", len(name))
 	}

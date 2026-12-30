@@ -261,7 +261,7 @@ func (ts *ThumbnailService) run(job thumbJob) {
 	var err error
 	switch job.kind {
 	case kindImage:
-		err = ts.generateImage(job)
+		err = ts.generateImage(ctx, job)
 	case kindVideo:
 		err = ts.generateVideo(ctx, job)
 	}
@@ -275,7 +275,7 @@ func (ts *ThumbnailService) run(job thumbJob) {
 	recordIf(ts.events, "thumb.ready", ThumbReadyPayload{Path: job.relPath})
 }
 
-func (ts *ThumbnailService) generateImage(job thumbJob) error {
+func (ts *ThumbnailService) generateImage(ctx context.Context, job thumbJob) error {
 	reader, _, _, err := ts.storage.Open(job.relPath)
 	if err != nil {
 		return fmt.Errorf("open source: %w", err)
@@ -305,7 +305,8 @@ func (ts *ThumbnailService) generateImage(job thumbJob) error {
 		return fmt.Errorf("seek: %w", err)
 	}
 
-	src, _, err := image.Decode(reader)
+	// A crafted image can take hours to decode
+	src, _, err := image.Decode(storage.ContextReader(ctx, reader))
 	if err != nil {
 		return fmt.Errorf("decode: %w", err)
 	}
@@ -429,6 +430,6 @@ func resizeKeepAspect(src image.Image, maxEdge int) image.Image {
 		dh = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 	return dst
 }

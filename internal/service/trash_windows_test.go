@@ -36,3 +36,32 @@ func TestCopyItemRecreatesJunctions(t *testing.T) {
 		t.Fatalf("junction target lost: %v", err)
 	}
 }
+
+// EvalSymlinks leaves junctions unresolved, so containment must check for them itself
+func TestTrashAndVersionsRefuseJunctionPaths(t *testing.T) {
+	h := newHistory(t)
+	outside := filepath.Join(h.dir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(outside, "s.txt")
+	if err := os.WriteFile(secret, []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", h.path("/j"), outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+	if r := h.trash.MoveToTrash([]string{"/j/s.txt"})[0]; r.Success {
+		t.Error("trashed a file outside the data folder")
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.versions.CreateVersion("/j/s.txt"); err == nil {
+		t.Error("versioned a file outside the data folder")
+	}
+	// The junction itself can still be trashed
+	if r := h.trash.MoveToTrash([]string{"/j"})[0]; !r.Success {
+		t.Error(r.Error)
+	}
+}

@@ -57,6 +57,7 @@ docker run -d \
   -e ONYX_DATA=/store/data \
   -e ONYX_CONFIG=/store/config \
   -e ONYX_CACHE=/store/cache \
+  --stop-timeout 60 \
   --restart always \
   onyx:latest
 ```
@@ -87,6 +88,7 @@ Each address is locked out briefly after 5 wrong passwords. On top of that, afte
 | `ONYX_DOMAIN` | *(unset)* | Canonical hostname. Requests with a different `Host` header (e.g. an IP address) are 301-redirected to this domain. |
 | `ONYX_HTTPS_REDIRECT` | `false` | Start a separate HTTP listener that redirects to HTTPS. Requires `ONYX_HTTPS=true`. |
 | `ONYX_HTTPS_REDIRECT_PORT` | `80` | Port for the HTTP redirect listener. Map it in `ports:` (e.g. `"80:80"`). |
+| `ONYX_PUBLIC_PORT` | *(listen port)* | Port visitors use to reach Onyx, for the HTTPS redirect. Set it when Docker maps a different host port; the bundled compose file already does. |
 | `ONYX_TRUSTED_PROXY` | `false` | Trust `X-Forwarded-*` and `X-Real-IP` headers from the addresses in `ONYX_TRUSTED_PROXIES`. Enable when behind a reverse proxy (nginx, Caddy, Traefik). Also omits the internal port from domain redirects. |
 | `ONYX_TRUSTED_PROXIES` | *(private ranges)* | Comma-separated IPs or CIDRs your reverse proxy connects from; forwarded headers from any other address are dropped. Defaults to loopback, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` (Tailscale) and `fc00::/7`. Set it to your proxy's exact address. Requires `ONYX_TRUSTED_PROXY=true`. |
 | `ONYX_REQUIRE_HTTPS` | `false` | Force `Secure` flag on cookies and emit HSTS headers regardless of connection type. Use when TLS is terminated at the proxy, not by Onyx. |
@@ -187,8 +189,9 @@ docker run -d --runtime=nvidia \
 ### Both GPUs
 
 If your system has both (e.g. NVIDIA discrete + Intel iGPU), combine both
-sections. Onyx will prefer NVENC (faster) and fall back to VAAPI if the
-NVIDIA runtime isn't available.
+sections. Onyx will prefer NVENC (faster) and fall back to QSV or VAAPI if
+NVENC fails its startup test. The NVIDIA runtime must be installed either
+way, or Docker can't start the container.
 
 ### Configuration
 
@@ -312,6 +315,7 @@ anyway, disable it for that path or the file list stops updating live.
 # Install dependencies
 go mod download
 cd frontend && npm install && cd ..
+mkdir -p data
 go install github.com/air-verse/air@latest
 
 # Run backend (air, hot reload on :8080) and frontend (Vite on :5173,

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,8 +11,11 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Elexation/onyx/internal/adapter/storage"
 	"github.com/Elexation/onyx/internal/domain"
@@ -20,7 +24,23 @@ import (
 
 type FileHandler struct {
 	files *service.FileService
+
+	zipMu      sync.Mutex
+	zipTickets []zipTicket // oldest first
 }
+
+// zipTicket holds a selection too long for a URL, for the browser's own download to pick up
+type zipTicket struct {
+	id      string
+	paths   []string
+	expires time.Time
+}
+
+const (
+	maxZipPaths   = 1000
+	maxZipTickets = 16
+	zipTicketTTL  = 5 * time.Minute
+)
 
 func NewFileHandler(files *service.FileService) *FileHandler {
 	return &FileHandler{files: files}
@@ -154,15 +174,62 @@ func isSafeInline(ct string) bool {
 	return false
 }
 
-// DownloadZip handles GET /api/download/zip?path=...&path=...
+// PrepareZip handles POST /api/download/zip. Returns a ticket for GET /api/download/zip, since a proxy may refuse a
+// URL naming hundreds of paths.
+func (h *FileHandler) PrepareZip(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if len(req.Paths) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no paths specified"})
+		return
+	}
+	if len(req.Paths) > maxZipPaths {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many paths"})
+		return
+	}
+	t := zipTicket{id: rand.Text(), paths: req.Paths, expires: time.Now().Add(zipTicketTTL)}
+	h.zipMu.Lock()
+	if len(h.zipTickets) >= maxZipTickets {
+		h.zipTickets = slices.Delete(h.zipTickets, 0, 1)
+	}
+	h.zipTickets = append(h.zipTickets, t)
+	h.zipMu.Unlock()
+	writeJSON(w, http.StatusCreated, map[string]string{"ticket": t.id})
+}
+
+// ticketPaths returns a copy of the paths behind a ticket. Nil if unknown or expired.
+func (h *FileHandler) ticketPaths(id string) []string {
+	h.zipMu.Lock()
+	defer h.zipMu.Unlock()
+	now := time.Now()
+	h.zipTickets = slices.DeleteFunc(h.zipTickets, func(t zipTicket) bool { return now.After(t.expires) })
+	for _, t := range h.zipTickets {
+		if t.id == id {
+			return slices.Clone(t.paths)
+		}
+	}
+	return nil
+}
+
+// DownloadZip handles GET /api/download/zip?path=...&path=... or ?ticket=...
 // Streams a zip archive containing all requested files and directories.
 func (h *FileHandler) DownloadZip(w http.ResponseWriter, r *http.Request) {
 	paths := r.URL.Query()["path"]
+	if id := r.URL.Query().Get("ticket"); id != "" {
+		if paths = h.ticketPaths(id); paths == nil {
+			http.Error(w, `{"error":"this download link has expired"}`, http.StatusNotFound)
+			return
+		}
+	}
 	if len(paths) == 0 {
 		http.Error(w, `{"error":"no paths specified"}`, http.StatusBadRequest)
 		return
 	}
-	if len(paths) > 1000 {
+	if len(paths) > maxZipPaths {
 		http.Error(w, `{"error":"too many paths"}`, http.StatusBadRequest)
 		return
 	}
@@ -221,7 +288,15 @@ const errorInvalidName = syscall.Errno(123)
 // writeFileError maps filesystem errors to HTTP status codes.
 func writeFileError(w http.ResponseWriter, err error) {
 	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	var cause error
 	if errors.As(err, &pathErr) {
+		cause = pathErr.Err
+	} else if errors.As(err, &linkErr) {
+		// Renames
+		cause = linkErr.Err
+	}
+	if cause != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			return
@@ -235,7 +310,7 @@ func writeFileError(w http.ResponseWriter, err error) {
 			return
 		}
 		// Only client-shaped paths are 400; os.Root's escape error is unexported, so match its text
-		if pathErr.Err.Error() == "path escapes from parent" || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG) ||
+		if cause.Error() == "path escapes from parent" || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG) ||
 			errors.Is(err, syscall.ENOTDIR) || (runtime.GOOS == "windows" && errors.Is(err, errorInvalidName)) {
 			http.Error(w, `{"error":"invalid path"}`, http.StatusBadRequest)
 			return

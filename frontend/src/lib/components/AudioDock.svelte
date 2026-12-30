@@ -63,6 +63,12 @@
 
 	function toggleMute() {
 		if (!audioEl) return;
+		// Volume 0 shows as muted too, so unmuting must bring sound back
+		if (audioEl.volume === 0) {
+			audioEl.volume = 0.25;
+			audioEl.muted = false;
+			return;
+		}
 		audioEl.muted = !audioEl.muted;
 	}
 
@@ -95,13 +101,18 @@
 				audioEl.currentTime = time;
 				audioPlayer.currentTime = time;
 			}
+			end();
+		}
+		function end() {
 			audioPlayer.scrubbing = false;
 			bar.removeEventListener("pointermove", onMove);
 			bar.removeEventListener("pointerup", onUp);
+			bar.removeEventListener("pointercancel", end);
 		}
 
 		bar.addEventListener("pointermove", onMove);
 		bar.addEventListener("pointerup", onUp);
+		bar.addEventListener("pointercancel", end);
 	}
 
 	function handleVolumeTrackDown(e: PointerEvent) {
@@ -125,10 +136,12 @@
 		function onUp() {
 			track.removeEventListener("pointermove", onMove);
 			track.removeEventListener("pointerup", onUp);
+			track.removeEventListener("pointercancel", onUp);
 		}
 
 		track.addEventListener("pointermove", onMove);
 		track.addEventListener("pointerup", onUp);
+		track.addEventListener("pointercancel", onUp);
 	}
 
 	function handleVolumeClick() {
@@ -144,6 +157,8 @@
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!audioPlayer.visible) return;
+		// Alt+arrows are the browser's Back and Forward
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		const tag = (e.target as HTMLElement)?.tagName;
 		if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 		if (tag === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
@@ -210,7 +225,7 @@
 		<!-- Seek bar -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			class="group relative flex h-5 w-full cursor-pointer items-center px-0 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			class="group relative flex h-5 w-full touch-none cursor-pointer items-center px-0 outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			role="slider"
 			tabindex={0}
 			aria-label="Seek"
@@ -293,7 +308,7 @@
 						>
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<div
-								class="relative h-24 w-1 cursor-pointer rounded-full bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+								class="relative h-24 w-1 touch-none cursor-pointer rounded-full bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
 								role="slider"
 								tabindex={0}
 								aria-label="Volume"

@@ -2,6 +2,7 @@ package service
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -23,6 +24,16 @@ func (s *stubSharePathChecker) GetFileInfo(p string) (*domain.FileInfo, error) {
 	// os.PathError wrapping ErrNotExist would be more realistic, but
 	// errors.Is on os.ErrNotExist passes for the bare sentinel too.
 	return nil, fsNotExistErr{}
+}
+
+func (s *stubSharePathChecker) ListDirectory(dir string, _ bool) ([]domain.FileInfo, error) {
+	var items []domain.FileInfo
+	for p, ok := range s.exists {
+		if ok && path.Dir(p) == dir {
+			items = append(items, domain.FileInfo{Path: p})
+		}
+	}
+	return items, nil
 }
 
 type fsNotExistErr struct{}
@@ -192,7 +203,7 @@ func TestShare_SweepOrphans_RemovesMissingFiles(t *testing.T) {
 	}
 }
 
-func TestShare_Validate_DeletesOrphanAndReturnsNil(t *testing.T) {
+func TestShare_Validate_KeepsMissingTarget(t *testing.T) {
 	checker := &stubSharePathChecker{exists: map[string]bool{"/gone.txt": true}}
 	svc, _ := newShareServiceForTest(t, checker.exists)
 	svc.files = checker // share the same checker so we can mutate existence
@@ -213,8 +224,39 @@ func TestShare_Validate_DeletesOrphanAndReturnsNil(t *testing.T) {
 		t.Errorf("expected nil link for orphan share, got %+v", link)
 	}
 
-	// Row must have been deleted as a side effect.
-	if l, _ := svc.repo.GetByPath("/gone.txt"); l != nil {
-		t.Errorf("orphan share row still exists after Validate")
+	// The file may only be mid-rename, so the link must work again once it is back
+	checker.exists["/gone.txt"] = true
+	if link, _, err := svc.Validate(fullToken); err != nil || link == nil {
+		t.Errorf("share lost while its file was missing: %+v, %v", link, err)
+	}
+}
+
+// An unmounted disk leaves an empty folder where the shared files were
+func TestShare_SweepOrphans_KeepsSharesOfEmptyFolder(t *testing.T) {
+	svc, _ := newShareServiceForTest(t, map[string]bool{"/alive.txt": true})
+	makeShare(t, svc, "/alive.txt", false)
+	makeShare(t, svc, "/disk/film.mp4", false)
+	makeShare(t, svc, "/disk/sub/a.txt", false)
+	if n, err := svc.SweepOrphans(); err != nil || n != 0 {
+		t.Fatalf("removed %d, err %v", n, err)
+	}
+}
+
+// A share row left at a path must not start serving what is renamed there
+func TestShare_RewritePath_ReplacesStaleShare(t *testing.T) {
+	for _, isDir := range []bool{false, true} {
+		svc, _ := newShareServiceForTest(t, nil)
+		moved := makeShare(t, svc, "/a", isDir)
+		makeShare(t, svc, "/b", isDir)
+		if isDir {
+			makeShare(t, svc, "/b/old.txt", false)
+		}
+		if _, err := svc.RewritePath("/a", "/b", isDir); err != nil {
+			t.Fatal(err)
+		}
+		all, _ := svc.List()
+		if len(all) != 1 || all[0].ID != moved || all[0].FilePath != "/b" {
+			t.Errorf("isDir=%v: shares after rename %+v", isDir, all)
+		}
 	}
 }

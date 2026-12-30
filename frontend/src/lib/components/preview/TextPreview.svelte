@@ -13,7 +13,7 @@
 		}),
 	);
 
-	let { path, url }: { path: string; url?: string } = $props();
+	let { path, name, url }: { path: string; name: string; url?: string } = $props();
 
 	let srcdoc = $state("");
 	let loading = $state(true);
@@ -112,8 +112,8 @@
 			if (code.length > HIGHLIGHT_SIZE_LIMIT) {
 				srcdoc = wrapSrcdoc(`<pre><code>${escapeHtml(code)}</code></pre>`, "code{color:#d4d4d4}");
 			} else {
-				const filename = p.split("/").pop() ?? p;
-				const lang = detectLang(filename);
+				// Not from the path, which is empty for a shared file
+				const lang = detectLang(name);
 				const rendered = await codeToHtml(code, { lang, theme: "dark-plus" });
 				if (signal.aborted) return;
 				const sanitized = DOMPurify.sanitize(rendered, {

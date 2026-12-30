@@ -8,8 +8,8 @@
 	import AudioDock from "#lib/components/AudioDock.svelte";
 	import { Toaster } from "#lib/components/ui/sonner/index.js";
 	import { changes } from "#lib/changes.ts";
+	import { viewport } from "#lib/stores/viewport.svelte.js";
 	import { audioPlayer } from "#lib/stores/audioPlayer.svelte.js";
-	import { uploadState } from "#lib/stores/upload.svelte.js";
 
 	let { children } = $props();
 	let drawerOpen = $state(false);
@@ -32,16 +32,9 @@
 		drawerOpen = false;
 	});
 
-	// Warn on unload while uploads run, since unload kills Uppy
+	// Hidden past the breakpoint, it would come back open when the window shrinks again
 	$effect(() => {
-		const handler = (e: BeforeUnloadEvent) => {
-			if (uploadState.preparing || uploadState.scanning || uploadState.activeCount > 0) {
-				e.preventDefault();
-				e.returnValue = "";
-			}
-		};
-		window.addEventListener("beforeunload", handler);
-		return () => window.removeEventListener("beforeunload", handler);
+		if (!viewport.isMobile) drawerOpen = false;
 	});
 </script>
 

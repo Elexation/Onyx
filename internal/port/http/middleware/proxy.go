@@ -123,7 +123,7 @@ func ClientIP(r *http.Request, trustedProxy bool) string {
 		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" && net.ParseIP(ip) != nil {
 			return ip
 		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 			var candidate string
 			if idx := strings.LastIndex(xff, ","); idx >= 0 {
 				candidate = strings.TrimSpace(xff[idx+1:])

@@ -59,9 +59,9 @@ export const droppable: Action<HTMLElement, DroppableParams> = (node, params) =>
 			if (paths.length > 0) {
 				// Don't drop onto yourself or your own parent
 				const dest = current.path;
+				// A slip onto one of the dragged folders is not a move into it
+				if (paths.includes(dest)) return;
 				const valid = paths.filter((p) => {
-					// Can't move a folder into itself
-					if (p === dest) return false;
 					// Can't move a folder into its own subtree
 					if (dest.startsWith(p + "/")) return false;
 					// Can't move into the same parent (no-op)

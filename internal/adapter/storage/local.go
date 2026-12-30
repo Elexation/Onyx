@@ -23,7 +23,7 @@ type LocalStorage struct {
 	lockPath func(p string) (unlock func())
 }
 
-// NewLocalStorage opens dataPath as an os.Root; only AdoptFile and CheckHardlink bypass it
+// NewLocalStorage opens dataPath as an os.Root; only AdoptFile, CheckHardlink and the junction copy in copyFile bypass it
 func NewLocalStorage(dataPath string) (*LocalStorage, error) {
 	root, err := os.OpenRoot(dataPath)
 	if err != nil {
@@ -213,6 +213,10 @@ func (s *LocalStorage) Lstat(filePath string) (*domain.FileInfo, error) {
 func (s *LocalStorage) Open(filePath string) (io.ReadSeekCloser, time.Time, int64, error) {
 	filePath = cleanPath(filePath)
 
+	// Opening a pipe waits for a writer forever
+	if info, err := s.root.Stat(filePath); err == nil && isSpecial(info.Mode()) {
+		return nil, time.Time{}, 0, &os.PathError{Op: "open", Path: filePath, Err: syscall.EINVAL}
+	}
 	f, err := s.root.Open(filePath)
 	if err != nil {
 		return nil, time.Time{}, 0, err
@@ -226,7 +230,7 @@ func (s *LocalStorage) Open(filePath string) (io.ReadSeekCloser, time.Time, int6
 
 	if info.IsDir() {
 		f.Close()
-		return nil, time.Time{}, 0, fmt.Errorf("not a file: %s", filePath)
+		return nil, time.Time{}, 0, &os.PathError{Op: "open", Path: filePath, Err: syscall.EINVAL}
 	}
 
 	return f, info.ModTime(), info.Size(), nil
@@ -243,6 +247,9 @@ func (s *LocalStorage) detectFileMIME(filePath, name string) string {
 	}
 
 	// Extension unknown: read first 512 bytes for magic-byte detection
+	if info, err := s.root.Stat(filePath); err != nil || !info.Mode().IsRegular() {
+		return "application/octet-stream"
+	}
 	f, err := s.root.Open(filePath)
 	if err != nil {
 		return "application/octet-stream"
@@ -275,6 +282,8 @@ func (s *LocalStorage) WriteZip(w io.Writer, paths []string, forShare bool) erro
 			if err := s.zipDir(zw, p, baseName, forShare, nil); err != nil {
 				return err
 			}
+		} else if isSpecial(info.Mode()) {
+			return &os.PathError{Op: "zip", Path: p, Err: syscall.EINVAL}
 		} else {
 			if err := s.zipFile(zw, p, baseName, info); err != nil {
 				return err
@@ -292,6 +301,9 @@ func (s *LocalStorage) zipFile(zw *zip.Writer, fsPath, archivePath string, info 
 	}
 	header.Name = archivePath
 	header.Method = zip.Deflate
+	if alreadyCompressed(fsPath) {
+		header.Method = zip.Store
+	}
 
 	writer, err := zw.CreateHeader(header)
 	if err != nil {
@@ -363,6 +375,8 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forSha
 			if err := s.zipDir(zw, childFs, childArchive, forShare, parents); err != nil {
 				return err
 			}
+		} else if isSpecial(info.Mode()) {
+			slog.Warn("zip: special file skipped", "path", childFs)
 		} else {
 			if err := s.zipFile(zw, childFs, childArchive, info); err != nil {
 				return err
@@ -371,6 +385,11 @@ func (s *LocalStorage) zipDir(zw *zip.Writer, fsPath, archivePath string, forSha
 	}
 
 	return nil
+}
+
+// isSpecial reports whether mode is a pipe, socket or device, which has no content to read
+func isSpecial(mode fs.FileMode) bool {
+	return mode&(fs.ModeNamedPipe|fs.ModeSocket|fs.ModeDevice) != 0
 }
 
 // isLink reports whether p, with the given mode, is a symlink or a Windows junction

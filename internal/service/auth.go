@@ -42,6 +42,8 @@ var ErrInvalidSetupCode = errors.New("invalid setup code")
 
 const minSetupPresetLen = 16
 
+const maxSetupPresetLen = 256 // the setup page accepts no more
+
 // dummyHash absorbs argon2 work on Login when no admin account exists, so the
 // request's latency does not leak first-run state. Generated once from random
 // bytes at package init; the matching password is discarded.
@@ -104,6 +106,9 @@ func (a *AuthService) InitSetupCode(preset string) (string, error) {
 	}
 	if exists {
 		return "", nil
+	}
+	if len(preset) > maxSetupPresetLen {
+		return "", fmt.Errorf("must not exceed %d bytes", maxSetupPresetLen)
 	}
 	display := preset
 	if preset == "" {
@@ -207,7 +212,8 @@ func (a *AuthService) Login(ctx context.Context, password, deviceToken string) (
 		return nil, "", err
 	}
 	a.guard.succeed(attempt)
-	if deviceID == "" {
+	// A locked-out device was charged as unknown, so it gets a fresh cookie too
+	if attempt.deviceID == "" {
 		if deviceToken, err = newDeviceToken(user.PasswordHash); err != nil {
 			slog.Warn("device cookie not issued", "error", err)
 			deviceToken = ""
@@ -275,6 +281,18 @@ func (a *AuthService) StartCleanup(interval time.Duration) {
 			}
 		}
 	}()
+}
+
+// CheckPassword reports whether password is the admin's. Error only if ctx ends or the lookup fails.
+func (a *AuthService) CheckPassword(ctx context.Context, password string) (bool, error) {
+	user, err := a.users.GetByUsername("admin")
+	if err != nil {
+		return false, fmt.Errorf("get admin: %w", err)
+	}
+	if user == nil {
+		return false, nil
+	}
+	return verifyPassword(ctx, authArgon, password, user.PasswordHash)
 }
 
 // ChangePassword rotates sessions before storing the hash, so a failure never leaves old sessions valid.

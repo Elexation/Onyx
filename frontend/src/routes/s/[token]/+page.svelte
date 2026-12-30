@@ -13,7 +13,7 @@
 	import FolderIcon from "@lucide/svelte/icons/folder";
 	import type { FileInfo } from "#lib/types.js";
 	import { canPreview } from "#lib/preview.js";
-	import { encodeFilePath } from "#lib/utils.ts";
+	import { encodeFilePath, rowKey } from "#lib/utils.ts";
 	import { formatFileSize } from "#lib/utils/format.js";
 	import PreviewModal from "#lib/components/preview/PreviewModal.svelte";
 	import EmptyState from "#lib/components/EmptyState.svelte";
@@ -148,6 +148,30 @@
 		}
 	}
 
+	// An unlocked share locks again after an hour, or when the server restarts
+	async function recheckAccess() {
+		if (loading || error || passwordRequired || document.hidden) return;
+		const myGen = navGen;
+		const locked = await fetch(`/api/public/s/${safeToken}`)
+			.then(async (res) => res.ok && !!(await res.json()).passwordRequired)
+			.catch(() => false);
+		if (!locked || myGen !== navGen) return;
+		previewOpen = false;
+		showPreview = false;
+		passwordRequired = true;
+		password = "";
+		verifyError = "";
+	}
+
+	$effect(() => {
+		const timer = setInterval(recheckAccess, 60_000);
+		document.addEventListener("visibilitychange", recheckAccess);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", recheckAccess);
+		};
+	});
+
 	async function verifyPassword(e: SubmitEvent) {
 		e.preventDefault();
 		verifying = true;
@@ -196,7 +220,7 @@
 						</span>
 						Password Required
 					</Card.Title>
-					<Card.Description>This share is password protected.</Card.Description>
+					<Card.Description>Enter the password you were given. If it isn't accepted or you have none, the link may have expired or been revoked.</Card.Description>
 				</Card.Header>
 				<Card.Content>
 					<form onsubmit={verifyPassword} class="grid gap-4">
@@ -253,7 +277,7 @@
 							<div class="text-right">Size</div>
 							<div></div>
 						</div>
-						{#each items as item (item.path)}
+						{#each items as item, i (rowKey(item.path, i))}
 							{@const itemLastDot = item.name.lastIndexOf(".")}
 							{@const itemExt = !item.isDir && itemLastDot > 0 ? item.name.slice(itemLastDot + 1, itemLastDot + 5).toUpperCase() : null}
 							{#if item.isDir}
@@ -279,6 +303,7 @@
 									<div class="flex min-w-0 items-center gap-3">
 										<FileIcon
 											mimeType={item.mimeType}
+											name={item.name}
 											class="size-6 shrink-0 text-muted-foreground md:size-5"
 											strokeWidth={1.4}
 										/>
@@ -332,10 +357,11 @@
 				{:else if error}
 					<Card.Root>
 						<Card.Content class="flex flex-col items-center gap-2 py-10 text-center">
-							<h1 class="text-lg font-bold tracking-[-0.01em]">Share unavailable</h1>
+							<h1 class="text-lg font-bold tracking-[-0.01em]">Couldn't load this share</h1>
 							<p class="text-meta text-muted-foreground">
-								The share link may have expired or been revoked.
+								{error}. This is usually temporary.
 							</p>
+							<Button variant="outline" size="sm" class="mt-2" onclick={() => loadShare(++navGen)}>Retry</Button>
 						</Card.Content>
 					</Card.Root>
 				{:else}
@@ -343,7 +369,7 @@
 						<Card.Content class="flex flex-col gap-5 py-6">
 							<div class="flex flex-col items-center gap-3 text-center">
 								<div class="flex size-16 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-									<FileIcon {mimeType} class="size-8" strokeWidth={1.2} />
+									<FileIcon {mimeType} name={fileName} class="size-8" strokeWidth={1.2} />
 								</div>
 								<div class="flex min-w-0 flex-col items-center gap-1">
 									<div class="w-full truncate text-[15px] font-medium" title={fileName}>{fileName}</div>

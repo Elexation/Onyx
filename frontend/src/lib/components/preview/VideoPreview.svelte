@@ -211,16 +211,19 @@
 	// content portaled to the dialog paints behind the video and is unreachable.
 	const menuPortalTarget = $derived(isFullscreen ? containerEl : portalTarget);
 
+	// A shared file has no path of its own, only its link
+	const positionKey = $derived(STORAGE_PREFIX + (url ?? file.path));
+
 	function restorePosition() {
 		if (!videoEl) return;
 		try {
-			const raw = localStorage.getItem(STORAGE_PREFIX + file.path);
+			const raw = localStorage.getItem(positionKey);
 			if (!raw) return;
 			const saved = JSON.parse(raw);
 			if (saved.modTime === file.modTime && saved.time > 0) {
 				videoEl.currentTime = saved.time;
 			} else {
-				localStorage.removeItem(STORAGE_PREFIX + file.path);
+				localStorage.removeItem(positionKey);
 			}
 		} catch { /* ignore parse errors */ }
 	}
@@ -232,14 +235,14 @@
 		lastSaveTime = now;
 		try {
 			localStorage.setItem(
-				STORAGE_PREFIX + file.path,
+				positionKey,
 				JSON.stringify({ time: videoEl.currentTime, modTime: file.modTime }),
 			);
 		} catch { /* storage full */ }
 	}
 
 	function clearPosition() {
-		localStorage.removeItem(STORAGE_PREFIX + file.path);
+		localStorage.removeItem(positionKey);
 	}
 
 	function restoreVolume() {
@@ -274,10 +277,13 @@
 		volumeFlashTimer = setTimeout(() => { volumeFlash = false; }, 1000);
 	}
 
-	// AbortError (pause or source swap) and NotAllowedError (autoplay blocked) aren't failures
+	// AbortError (pause or source swap) and NotAllowedError (autoplay blocked) aren't failures.
+	// NotSupportedError also fires the video's error event, which may fall back to the transcode. During a source
+	// swap that event is ignored, so it counts here.
 	function playOrFail() {
 		videoEl?.play().catch((e) => {
-			if (e?.name !== "AbortError" && e?.name !== "NotAllowedError") failed = true;
+			if (e?.name === "NotSupportedError" && pendingSeek !== null) failed = true;
+			else if (!["AbortError", "NotAllowedError", "NotSupportedError"].includes(e?.name)) failed = true;
 		});
 	}
 
@@ -425,6 +431,7 @@
 			scrubTime = currentTime;
 			document.addEventListener('touchmove', onMove, { passive: false });
 			document.addEventListener('touchend', onEnd);
+			document.addEventListener('touchcancel', onEnd);
 		}
 
 		function onMove(e: TouchEvent) {
@@ -444,6 +451,7 @@
 			resetControlsTimer();
 			document.removeEventListener('touchmove', onMove);
 			document.removeEventListener('touchend', onEnd);
+			document.removeEventListener('touchcancel', onEnd);
 		}
 
 		node.addEventListener('pointerdown', onPointerDown);
@@ -455,6 +463,7 @@
 				node.removeEventListener('touchstart', onStart);
 				document.removeEventListener('touchmove', onMove);
 				document.removeEventListener('touchend', onEnd);
+				document.removeEventListener('touchcancel', onEnd);
 			}
 		};
 	}
@@ -501,8 +510,11 @@
 		// this bubbles to window, so Space and Enter need the origin check too.
 		if (qualityMenuOpen) return;
 		if ((e.target as HTMLElement)?.closest?.('[data-slot="dropdown-menu-content"]')) return;
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		const tag = (e.target as HTMLElement)?.tagName;
-		if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+		if (tag === "TEXTAREA" || tag === "SELECT") return;
+		// A clicked slider keeps focus; only the volume slider keeps its arrows
+		if (tag === "INPUT" && ((e.target as HTMLInputElement).type !== "range" || (e.key.startsWith("Arrow") && !(e.target as HTMLElement).hasAttribute("data-seek")))) return;
 		if (tag === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
 
 		switch (e.key) {
@@ -523,6 +535,7 @@
 			case "ArrowUp":
 				e.preventDefault();
 				if (videoEl) {
+					videoEl.muted = false;
 					videoEl.volume = Math.min(1, volume + 0.1);
 					volume = videoEl.volume;
 					flashVolume();
@@ -561,7 +574,8 @@
 	}
 
 	function switchToOriginal() {
-		if (!videoEl) return;
+		// Already playing it: nothing would reload, so nothing would resume
+		if (!videoEl || playback === "native") return;
 		if (pendingSeek === null) {
 			pendingSeek = videoEl.currentTime;
 			pendingPaused = videoEl.paused;
@@ -726,7 +740,10 @@
 				return;
 			}
 			failed = true;
-		})();
+		})().catch(() => {
+			// The player code failed to load
+			if (!cancelled) failed = true;
+		});
 
 		return () => {
 			cancelled = true;
@@ -929,6 +946,7 @@
 			{/if}
 			<input
 				use:touchSeek
+				data-seek
 				type="range"
 				min="0"
 				max={duration}

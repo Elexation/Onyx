@@ -44,6 +44,6 @@ export async function permanentDeleteTrashItem(id: string): Promise<{ status: st
 	return request<{ status: string }>("DELETE", `/api/trash/${id}`);
 }
 
-export async function emptyTrash(): Promise<{ status: string }> {
-	return request<{ status: string }>("DELETE", "/api/trash");
+export async function emptyTrash(): Promise<{ status: string; failed: number }> {
+	return request<{ status: string; failed: number }>("DELETE", "/api/trash");
 }

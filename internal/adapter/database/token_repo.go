@@ -97,6 +97,14 @@ func (r *TokenRepo) Delete(id int64) error {
 	return nil
 }
 
+func (r *TokenRepo) DeleteAll() (int64, error) {
+	res, err := r.db.Exec("DELETE FROM personal_access_tokens")
+	if err != nil {
+		return 0, fmt.Errorf("delete all tokens: %w", err)
+	}
+	return res.RowsAffected()
+}
+
 func (r *TokenRepo) CountActive(now int64) (int64, error) {
 	var n int64
 	err := r.db.QueryRow("SELECT COUNT(*) FROM personal_access_tokens WHERE expires_at IS NULL OR expires_at >= ?", now).Scan(&n)

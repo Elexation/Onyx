@@ -75,8 +75,10 @@ class UploadState {
 	isComplete = $derived(
 		this.hasItems && this.activeCount === 0 && !this.preparing && !this.scanning,
 	);
+	// Work a page unload or sign-out would lose
+	busy = $derived(this.preparing || this.scanning || this.activeCount > 0);
 	totalProgress = $derived(
-		this.totalBytes === 0 ? 0 : Math.round((this.totalBytesUploaded / this.totalBytes) * 100),
+		this.totalBytes === 0 ? 0 : Math.floor((this.totalBytesUploaded / this.totalBytes) * 100),
 	);
 
 	private reindexGroups() {
@@ -190,7 +192,12 @@ class UploadState {
 		let added = 0;
 		let bytes = 0;
 		for (const f of files) {
-			if (this.fileIndex.has(f.id)) continue;
+			const old = this.fileIndex.get(f.id);
+			if (old) {
+				if (old.status === "pending" || old.status === "uploading") continue;
+				// The same file dropped again, maybe elsewhere, needs its own row and outcome
+				this.releaseRecord(f.id, old);
+			}
 			this.fileIndex.set(f.id, { name: f.name, size: f.size, bytes: 0, status: "pending" });
 			this.looseItems.push({
 				id: f.id,

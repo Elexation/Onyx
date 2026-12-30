@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Elexation/onyx/internal/adapter/media"
 )
 
 func newLimitTestService(t *testing.T, slots int) *TranscodeService {
@@ -14,6 +17,7 @@ func newLimitTestService(t *testing.T, slots int) *TranscodeService {
 	return &TranscodeService{
 		cacheRoot:  t.TempDir(),
 		sessions:   make(map[string]*TranscodeSession),
+		busyDirs:   make(map[string]chan struct{}),
 		sema:       make(chan struct{}, slots),
 		publicSema: make(chan struct{}, max(slots-1, 1)),
 		clientRuns: make(map[string]int),
@@ -41,6 +45,52 @@ func TestPublicTranscodesLeaveAdminSlot(t *testing.T) {
 	case ts.sema <- struct{}{}:
 	default:
 		t.Fatal("no slot left for the admin while share visitors are transcoding")
+	}
+}
+
+// A segment left by an older run must not change under a reader when the current run rewrites it
+func TestStaleSegmentIsServedFromCopy(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	s := &TranscodeSession{hash: "h", dir: t.TempDir(), duration: 600, renditions: make([]media.Rendition, 1), startedAt: time.Now(), runDone: make(chan struct{})}
+	ts.sessions["h"] = s
+	seg := filepath.Join(s.dir, media.HLSSegmentName(0, 5))
+	if err := os.MkdirAll(filepath.Dir(seg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seg, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(seg, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ts.GetSegment(context.Background(), "h", 0, 5, TranscodeClient{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seg, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || string(body) != "old" {
+		t.Fatalf("read %q, %v, want the old bytes", body, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(seg), "*.tmp")); len(left) != 0 {
+		t.Fatalf("copies left behind: %v", left)
+	}
+}
+
+// A second visitor must not line up behind one already waiting for a slot
+func TestVisitorRefusedWhileRunWaitsForSlot(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	s := &TranscodeSession{hash: "h", dir: t.TempDir(), duration: 600, renditions: make([]media.Rendition, 1)}
+	ts.sessions["h"] = s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.slotWait.Store(true)
+	if _, err := ts.GetSegment(context.Background(), "h", 0, 5, TranscodeClient{Public: true, Key: "b"}); !errors.Is(err, ErrTranscodeBusy) {
+		t.Fatalf("got %v, want ErrTranscodeBusy", err)
 	}
 }
 
@@ -235,5 +285,109 @@ func TestEnforceCacheLimitTakesFromBiggestVisitor(t *testing.T) {
 	}
 	if hogs != 1 {
 		t.Fatalf("%d of the big visitor's sessions kept, want 1", hogs)
+	}
+}
+
+func segmentSession(t *testing.T, ts *TranscodeService, start, written int) *TranscodeSession {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, media.VariantDir(0)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n := start; n < written; n++ {
+		if err := os.WriteFile(filepath.Join(dir, media.HLSSegmentName(0, n)), []byte("seg"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &TranscodeSession{
+		hash: "h", dir: dir, duration: 6000, renditions: make([]media.Rendition, 1),
+		startSegment: start, written: start, startedAt: time.Now().Add(-restartDebounce - time.Second),
+		runDone: make(chan struct{}), cancel: func() {},
+	}
+	ts.sessions["h"] = s
+	return s
+}
+
+// The next segment due must wait for the encoder, however far the run has come
+func TestGetSegmentDoesNotRestartHealthyRun(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	s := segmentSession(t, ts, 0, 40)
+	s.startedAt = time.Now().Add(-restartDebounce)
+	for n := range 40 {
+		// Real segments are written after the run starts
+		if err := os.Chtimes(filepath.Join(s.dir, media.HLSSegmentName(0, n)), time.Now(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopped := false
+	s.cancel = func() { stopped = true }
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := ts.GetSegment(ctx, "h", 0, 41, TranscodeClient{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want to be still waiting", err)
+	}
+	if stopped {
+		t.Fatal("healthy encode was stopped")
+	}
+	started := time.Now()
+	f, err := ts.GetSegment(context.Background(), "h", 0, 5, TranscodeClient{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if d := time.Since(started); d > 80*time.Millisecond {
+		t.Errorf("a finished segment took %v", d)
+	}
+}
+
+func TestVisitorSeekCannotCutOffAdmin(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	s := segmentSession(t, ts, 0, 0)
+	s.cancel = func() { t.Error("the admin's encode was stopped") }
+	s.viewers = map[string]time.Time{"": time.Now()}
+	visitor := TranscodeClient{Public: true, Key: "visitor"}
+	if _, err := ts.GetSegment(context.Background(), "h", 0, 500, visitor); !errors.Is(err, ErrTranscodeBusy) {
+		t.Fatalf("got %v, want ErrTranscodeBusy", err)
+	}
+}
+
+func TestVisitorSeeksBackOffWhileOthersWatch(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	visitor := TranscodeClient{Public: true, Key: "visitor"}
+	s := &TranscodeSession{startedAt: time.Now().Add(-restartDebounce), viewers: map[string]time.Time{"visitor": time.Now()}}
+	for range 5 {
+		if ts.disruptiveSeek(s, visitor) {
+			t.Fatal("a lone viewer's seek was refused")
+		}
+	}
+	s.viewers["other"] = time.Now()
+	if ts.disruptiveSeek(s, visitor) {
+		t.Fatal("first seek refused")
+	}
+	if !ts.disruptiveSeek(s, visitor) {
+		t.Fatal("second seek right after was allowed")
+	}
+}
+
+// Reopening a video while its old session is being deleted must not lose the new session's files
+func TestNewSessionWaitsForOldDirDeletion(t *testing.T) {
+	ts := newLimitTestService(t, 2)
+	ts.sessions["h"] = &TranscodeSession{hash: "h"}
+	ts.mu.Lock()
+	ts.unregisterLocked("h")
+	ts.mu.Unlock()
+	if ts.claimOrphanDir("h") {
+		t.Fatal("sweep claimed a dir that is being deleted")
+	}
+	claimed := make(chan error, 1)
+	go func() { claimed <- ts.claimDir(context.Background(), "h") }()
+	select {
+	case <-claimed:
+		t.Fatal("new session did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	ts.releaseDir("h")
+	if err := <-claimed; err != nil {
+		t.Fatal(err)
 	}
 }

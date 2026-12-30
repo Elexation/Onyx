@@ -11,8 +11,11 @@ services:
       - ONYX_DATA=/store/data
       - ONYX_CONFIG=/store/config
       - ONYX_CACHE=/store/cache
-      # Run as this UID:GID (default 1000:1000). The entrypoint ensures
-      # all mounted directories are owned by this user before starting.
+      # The port visitors use, for HTTPS redirects
+      - ONYX_PUBLIC_PORT=${ONYX_PORT:-8080}
+      # Run as this UID:GID (default 1000:1000). The entrypoint gives
+      # this user the top-level folders only; after changing it on an existing
+      # store, run "chown -R" on ./store yourself.
       # - PUID=1000
       # - PGID=1000
       # Hardware-accelerated video transcoding. Values: auto (default:
@@ -32,6 +35,10 @@ services:
       # Trust reverse proxy headers (X-Forwarded-Proto, X-Real-IP).
       # Required when running behind nginx, Caddy, Traefik, etc.
       # - ONYX_TRUSTED_PROXY=true
+      # Set this to your proxy's exact address too, and bind the port above
+      # to it (e.g. "127.0.0.1:8080:8080"). Otherwise anyone on the local
+      # network can fake their address and dodge the login limits.
+      # - ONYX_TRUSTED_PROXIES=172.18.0.2
       # Canonical domain. Redirects requests with a different Host
       # header (e.g. IP address) to this hostname via 301.
       # - ONYX_DOMAIN=onyx.example.com
@@ -43,6 +50,8 @@ services:
       # - NVIDIA_VISIBLE_DEVICES=all
       # - NVIDIA_DRIVER_CAPABILITIES=video,compute,utility
     restart: always
+    # Lets running moves, copies and restores finish on stop
+    stop_grace_period: 1m
     # --- GPU passthrough (uncomment the section matching your hardware) ---
     #
     # NVIDIA (NVENC) requires nvidia-container-toolkit on the host:

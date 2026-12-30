@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from "$app/navigation";
-	import { login } from "#lib/auth.svelte.js";
+	import { auth, login } from "#lib/auth.svelte.js";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import * as Card from "#lib/components/ui/card/index.js";
 	import { Input } from "#lib/components/ui/input/index.js";
@@ -65,6 +65,9 @@
 					/>
 					<p class="text-[11px] text-muted-foreground">Forgot it? Run <code class="font-mono">onyx reset-password</code> on the server.</p>
 				</div>
+				{#if auth.notice}
+					<p class="text-sm text-muted-foreground" role="status">{auth.notice}</p>
+				{/if}
 				{#if error}
 					<p class="text-sm text-destructive">{error}</p>
 				{/if}

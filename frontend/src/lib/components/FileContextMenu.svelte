@@ -5,7 +5,8 @@
 	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
 	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
 	import { viewport } from "#lib/stores/viewport.svelte.js";
-	import { getDownloadUrl, getZipDownloadUrl } from "#lib/api/files.js";
+	import { getDownloadUrl } from "#lib/api/files.js";
+	import { downloadZip, startDownload } from "#lib/download.ts";
 	import EyeIcon from "@lucide/svelte/icons/eye";
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import CopyIcon from "@lucide/svelte/icons/copy";
@@ -57,22 +58,12 @@
 		clipboard.cut(paths);
 	}
 
+	const multi = $derived(!!item && selection.has(item.path) && selection.count > 1);
+
 	function handleDownload() {
 		if (!item) return;
-		const multi = selection.has(item.path) && selection.count > 1;
-		const a = document.createElement("a");
-		if (multi) {
-			a.href = getZipDownloadUrl([...selection.items]);
-			a.download = "";
-		} else {
-			if (item.isDir) return;
-			a.href = getDownloadUrl(item.path);
-			a.download = item.name;
-		}
-		a.target = "_blank";
-		document.body.appendChild(a);
-		a.click();
-		document.body.removeChild(a);
+		if (multi || item.isDir) downloadZip(multi ? [...selection.items] : [item.path]);
+		else startDownload(getDownloadUrl(item.path), item.name);
 	}
 </script>
 
@@ -135,18 +126,16 @@
 					Share
 				</ContextMenu.Item>
 			{/if}
-			{#if !item.isDir}
-				<ContextMenu.Separator />
-				<ContextMenu.Item onclick={handleDownload}>
-					<DownloadIcon />
-					Download
+			<ContextMenu.Separator />
+			<ContextMenu.Item onclick={handleDownload}>
+				<DownloadIcon />
+				Download
+			</ContextMenu.Item>
+			{#if !item.isDir && !multi && versioningEnabled.enabled}
+				<ContextMenu.Item onclick={onversions}>
+					<HistoryIcon />
+					Version history
 				</ContextMenu.Item>
-				{#if versioningEnabled.enabled}
-					<ContextMenu.Item onclick={onversions}>
-						<HistoryIcon />
-						Version history
-					</ContextMenu.Item>
-				{/if}
 			{/if}
 			<ContextMenu.Separator />
 			<ContextMenu.Item variant="destructive" onclick={ondelete}>

@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { onDestroy } from "svelte";
 	import { page } from "$app/state";
 	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
 	import BrandMark from "#lib/components/BrandMark.svelte";
 	import HeaderShell from "#lib/components/HeaderShell.svelte";
 	import DocsToc from "#lib/components/DocsToc.svelte";
+	import UploadPanel from "#lib/components/UploadPanel.svelte";
 	import { docsDrawer } from "#lib/stores/docsDrawer.svelte.js";
 	import { viewport } from "#lib/stores/viewport.svelte.js";
 
@@ -17,6 +19,9 @@
 	$effect(() => {
 		if (!viewport.isMobile) docsDrawer.open = false;
 	});
+
+	// A filter left on would hide most of the page on the next visit
+	onDestroy(() => { docsDrawer.filterQuery = ""; });
 </script>
 
 <div class="flex h-screen flex-col">
@@ -41,3 +46,5 @@
 		</main>
 	</div>
 </div>
+<!-- Uploads keep running here, so their progress and unload warning must too -->
+<UploadPanel />

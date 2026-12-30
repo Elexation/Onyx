@@ -7,9 +7,12 @@ export const auth = $state({
 	checked: false,
 	authenticated: false,
 	firstRun: false,
+	// Why the session ended, for the sign-in page
+	notice: "",
 });
 
-setUnauthorizedHandler(() => {
+setUnauthorizedHandler((notice) => {
+	if (notice) auth.notice = notice;
 	auth.authenticated = false;
 	setCsrfToken("");
 });
@@ -26,6 +29,7 @@ export async function checkStatus(): Promise<void> {
 
 export async function login(password: string): Promise<void> {
 	const res = await request<AuthStatus>("POST", "/api/auth/login", { password });
+	auth.notice = "";
 	auth.authenticated = true;
 	auth.firstRun = false;
 	if (res.csrfToken) {

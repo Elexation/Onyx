@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -15,8 +16,20 @@ func NewTrashRepo(db *sql.DB) *TrashRepo {
 	return &TrashRepo{db: db}
 }
 
+// Insert records item on disk before returning, so a power cut after the content moves can't lose track of it
 func (r *TrashRepo) Insert(item *domain.TrashItem) error {
-	_, err := r.db.Exec(
+	ctx := context.Background()
+	conn, err := r.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("insert trash item: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = FULL"); err != nil {
+		return fmt.Errorf("insert trash item: %w", err)
+	}
+	// The connection goes back to the pool
+	defer conn.ExecContext(ctx, "PRAGMA synchronous = NORMAL")
+	_, err = conn.ExecContext(ctx,
 		"INSERT INTO trash_items (id, original_path, trash_path, deleted_at, size, is_dir) VALUES (?, ?, ?, ?, ?, ?)",
 		item.ID, item.OriginalPath, item.TrashPath, item.DeletedAt, item.Size, item.IsDir,
 	)
@@ -71,6 +84,22 @@ func (r *TrashRepo) Delete(id string) error {
 		return fmt.Errorf("delete trash item: %w", err)
 	}
 	return nil
+}
+
+// DeleteRestored drops the record of a restored item and gives its versions to newPath, both or neither
+func (r *TrashRepo) DeleteRestored(item *domain.TrashItem, newPath string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin restore: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM trash_items WHERE id = ?", item.ID); err != nil {
+		return fmt.Errorf("delete trash item: %w", err)
+	}
+	if err := unmarkTrashed(tx, item.OriginalPath, newPath, item.IsDir, item.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *TrashRepo) DeleteAll() ([]domain.TrashItem, error) {

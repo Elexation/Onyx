@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"unicode/utf8"
@@ -36,6 +37,11 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	results, total, err := h.search.Search(r.Context(), query, 20)
 	if err != nil {
 		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, service.ErrSearchTooSlow) {
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "search took too long, try a longer or more specific name"})
 			return
 		}
 		slog.Warn("search failed", "query", query, "error", err)

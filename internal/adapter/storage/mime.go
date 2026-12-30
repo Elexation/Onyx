@@ -104,3 +104,23 @@ func DetectMIME(name string, header []byte) string {
 	}
 	return "application/octet-stream"
 }
+
+var packedExt = map[string]bool{
+	".zip": true, ".rar": true, ".bz2": true, ".tgz": true, ".jar": true, ".apk": true, ".epub": true,
+	".docx": true, ".xlsx": true, ".pptx": true, ".odt": true, ".ods": true, ".odp": true,
+	".heic": true, ".heif": true,
+}
+
+// alreadyCompressed reports whether deflating name's content again would only cost time
+func alreadyCompressed(name string) bool {
+	if packedExt[strings.ToLower(filepath.Ext(name))] {
+		return true
+	}
+	switch mime := DetectMIME(name, nil); mime {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "font/woff", "font/woff2",
+		"application/gzip", "application/x-brotli", "application/zstd", "application/x-xz", "application/x-7z-compressed":
+		return true
+	default:
+		return strings.HasPrefix(mime, "video/") || (strings.HasPrefix(mime, "audio/") && mime != "audio/wav")
+	}
+}

@@ -210,7 +210,12 @@
 {/snippet}
 
 <Dialog.Root bind:open>
-	<Dialog.Content class="sm:max-w-md">
+	<Dialog.Content
+		class="sm:max-w-md"
+		escapeKeydownBehavior={submitting ? "ignore" : "close"}
+		interactOutsideBehavior={submitting ? "ignore" : "close"}
+		showCloseButton={!submitting}
+	>
 		<Dialog.Header>
 			<Dialog.Title>{mode === "move" ? "Move" : "Copy"} to…</Dialog.Title>
 		</Dialog.Header>
@@ -244,7 +249,7 @@
 			{#if sameFolder}
 				<p class="self-center text-meta text-muted-foreground sm:mr-auto">Already in this folder. Pick another one</p>
 			{/if}
-			<Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
+			<Button variant="outline" disabled={submitting} onclick={() => (open = false)}>Cancel</Button>
 			<Button
 				onclick={submit}
 				loading={submitting}

@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/Elexation/onyx/internal/adapter/storage"
 	"github.com/Elexation/onyx/internal/service"
@@ -50,14 +52,11 @@ func (h *ThumbsHandler) Get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			writeFileError(w, err)
-			return
-		}
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
-		http.ServeContent(w, r, "", info.ModTime(), f)
+		// The name covers path, date and size. The file's own time changes on every hit.
+		w.Header().Set("ETag", `"`+filepath.Base(result.FilePath)+`"`)
+		http.ServeContent(w, r, "", time.Time{}, f)
 	case service.StatusQueued:
 		w.Header().Set("Retry-After", "2")
 		w.WriteHeader(http.StatusAccepted)

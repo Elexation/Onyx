@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,8 @@ type VersionRepo interface {
 	RenameFile(oldPath, newPath string) error
 	RenameDir(oldDir, newDir string) error
 	ListUnderDir(dir string) ([]domain.FileVersion, error)
+	MarkTrashed(p string, isDir bool, trashID string) error
+	ListByTrashID(trashID string) ([]domain.FileVersion, error)
 }
 
 type VersionService struct {
@@ -39,6 +42,7 @@ type VersionService struct {
 	settings *SettingsService
 	dataDir  string
 	events   EventRecorder
+	indexer  *Indexer
 	lockPath func(p string) (unlock func())
 }
 
@@ -49,6 +53,10 @@ func NewVersionService(repo VersionRepo, store *storage.VersionStore, settings *
 		settings: settings,
 		dataDir:  dataDir,
 	}
+}
+
+func (s *VersionService) SetIndexer(idx *Indexer) {
+	s.indexer = idx
 }
 
 func (s *VersionService) SetEvents(r EventRecorder) {
@@ -65,17 +73,40 @@ func (s *VersionService) SetPathLocker(lock func(p string) (unlock func())) {
 // versioning is disabled, the file exceeds the max size, or the file does
 // not exist yet.
 func (s *VersionService) CreateVersion(filePath string) error {
-	return s.createVersion(filePath, 0)
+	v, err := s.Snapshot(filePath)
+	if err == nil {
+		s.SettleSnapshot(v, 0, true)
+	}
+	return err
 }
 
-// createVersion is CreateVersion with keepID exempt from the large-file cap.
-func (s *VersionService) createVersion(filePath string, keepID int64) error {
+// SettleSnapshot ends the overwrite a Snapshot was made for. Drops the copy if the overwrite failed, else applies
+// the large-file cap, sparing keepID. No-op for nil.
+func (s *VersionService) SettleSnapshot(v *domain.FileVersion, keepID int64, overwritten bool) {
+	if v == nil {
+		return
+	}
+	if !overwritten {
+		if err := s.deleteVersionRow(*v); err != nil {
+			slog.Warn("drop unused version", "id", v.ID, "error", err)
+			return
+		}
+		recordIf(s.events, "version.changed", VersionChangedPayload{Kind: "delete", ID: v.ID})
+		return
+	}
+	if v.Size > largeFileThreshold {
+		s.enforceLargeFileCap(v.FilePath, keepID)
+	}
+}
+
+// Snapshot is CreateVersion for a file about to be overwritten. Pair it with SettleSnapshot. Nil if skipped.
+func (s *VersionService) Snapshot(filePath string) (*domain.FileVersion, error) {
 	enabled, err := s.settings.Get(domain.SettingVersionsEnabled)
 	if err != nil {
-		return fmt.Errorf("get versions enabled: %w", err)
+		return nil, fmt.Errorf("get versions enabled: %w", err)
 	}
 	if !domain.GetBool(enabled) {
-		return nil
+		return nil, nil
 	}
 
 	filePath = ensureLeadingSlash(filePath)
@@ -85,35 +116,36 @@ func (s *VersionService) createVersion(filePath string, keepID int64) error {
 	clean := filepath.Clean(filepath.FromSlash(relPath))
 	sep := string(filepath.Separator)
 	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+sep) {
-		return fmt.Errorf("invalid version path: %q", filePath)
+		return nil, fmt.Errorf("invalid version path: %q", filePath)
 	}
 	srcAbs := filepath.Join(s.dataDir, clean)
 
-	info, err := os.Stat(srcAbs)
+	info, err := os.Lstat(srcAbs)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("stat file for version: %w", err)
+		return nil, fmt.Errorf("stat file for version: %w", err)
 	}
-	if info.IsDir() {
-		return nil
+	// Overwriting a link replaces the link and leaves its target alone
+	if info.IsDir() || storage.IsLink(srcAbs, info.Mode()) {
+		return nil, nil
 	}
 
 	maxSizeStr, err := s.settings.Get(domain.SettingVersionsMaxFileSize)
 	if err != nil {
-		return fmt.Errorf("get max file size: %w", err)
+		return nil, fmt.Errorf("get max file size: %w", err)
 	}
 	maxSize := domain.GetInt64(maxSizeStr)
 	if maxSize > 0 && info.Size() > maxSize {
 		slog.Debug("version skipped: file exceeds max size", "path", filePath, "size", info.Size())
-		return nil
+		return nil, nil
 	}
 
 	nowNs := time.Now().UnixNano()
 	versionRel, err := s.store.StoreVersion(filePath, nowNs)
 	if err != nil {
-		return fmt.Errorf("store version: %w", err)
+		return nil, fmt.Errorf("store version: %w", err)
 	}
 
 	v := &domain.FileVersion{
@@ -124,15 +156,11 @@ func (s *VersionService) createVersion(filePath string, keepID int64) error {
 	}
 	if err := s.repo.Insert(v); err != nil {
 		s.store.DeleteVersion(versionRel)
-		return fmt.Errorf("insert version: %w", err)
+		return nil, fmt.Errorf("insert version: %w", err)
 	}
 
-	// Hard cap for large files.
-	if info.Size() > largeFileThreshold {
-		s.enforceLargeFileCap(filePath, keepID)
-	}
 	recordIf(s.events, "version.changed", VersionChangedPayload{Kind: "add", ID: v.ID})
-	return nil
+	return v, nil
 }
 
 func (s *VersionService) enforceLargeFileCap(filePath string, keepID int64) {
@@ -160,26 +188,37 @@ func (s *VersionService) ListVersions(filePath string) ([]domain.FileVersion, er
 // RestoreVersion replaces the current file with the version identified by id,
 // first creating a safety version of the current file.
 func (s *VersionService) RestoreVersion(id int64) error {
-	v, err := s.repo.GetByID(id)
+	v, err := s.getLive(id)
 	if err != nil {
-		return fmt.Errorf("get version: %w", err)
-	}
-	if v == nil {
-		return fmt.Errorf("version not found")
+		return err
 	}
 
 	// Hold the finalize lock so an upload can't land between the backup and the overwrite
 	if s.lockPath != nil {
 		defer s.lockPath(v.FilePath)()
 	}
+	// The file may have been renamed or trashed while waiting for the lock
+	path := v.FilePath
+	if v, err = s.getLive(id); err != nil {
+		return err
+	}
+	if v.FilePath != path {
+		return fmt.Errorf("version not found")
+	}
 
 	// Back up the current file first; skipped (nil) if missing, too big or unversioned, so the UI confirms
-	if err := s.createVersion(v.FilePath, v.ID); err != nil {
+	snapshot, err := s.Snapshot(v.FilePath)
+	if err != nil {
 		return fmt.Errorf("create safety version before restore: %w", err)
 	}
 
-	if err := s.store.RestoreVersion(v.FilePath, v.VersionPath); err != nil {
+	err = s.store.RestoreVersion(v.FilePath, v.VersionPath)
+	s.SettleSnapshot(snapshot, v.ID, err == nil)
+	if err != nil {
 		return fmt.Errorf("restore version file: %w", err)
+	}
+	if s.indexer != nil {
+		s.indexer.NotifyAdded(v.FilePath)
 	}
 	recordIf(s.events, "version.changed", VersionChangedPayload{Kind: "restore", ID: v.ID})
 	recordIf(s.events, "file.changed", FileChangedPayload{
@@ -225,14 +264,37 @@ func (s *VersionService) deleteUpTo(versions []domain.FileVersion, cutoff int64)
 	return firstErr
 }
 
-// DeleteVersion removes a single version.
-func (s *VersionService) DeleteVersion(id int64) error {
+// getLive loads a version of a live file. "version not found" if its file is in trash.
+func (s *VersionService) getLive(id int64) (*domain.FileVersion, error) {
 	v, err := s.repo.GetByID(id)
 	if err != nil {
-		return fmt.Errorf("get version: %w", err)
+		return nil, fmt.Errorf("get version: %w", err)
 	}
-	if v == nil {
-		return fmt.Errorf("version not found")
+	if v == nil || v.TrashID != "" {
+		return nil, fmt.Errorf("version not found")
+	}
+	return v, nil
+}
+
+// MarkTrashed ties the versions at p, and inside it for a folder, to a trash item, so nothing else at p inherits them
+func (s *VersionService) MarkTrashed(p string, isDir bool, trashID string) error {
+	return s.repo.MarkTrashed(p, isDir, trashID)
+}
+
+// DeleteTrashed drops the versions that left with a purged trash item
+func (s *VersionService) DeleteTrashed(trashID string) error {
+	versions, err := s.repo.ListByTrashID(trashID)
+	if err != nil {
+		return err
+	}
+	return s.deleteUpTo(versions, math.MaxInt64)
+}
+
+// DeleteVersion removes a single version.
+func (s *VersionService) DeleteVersion(id int64) error {
+	v, err := s.getLive(id)
+	if err != nil {
+		return err
 	}
 	if err := s.deleteVersionRow(*v); err != nil {
 		return err
@@ -251,53 +313,37 @@ func (s *VersionService) deleteVersionRow(v domain.FileVersion) error {
 	return nil
 }
 
-// RenameFileVersions updates version records and disk files when a file is
-// renamed or moved. Both paths are leading-slash data-relative.
+// RenameFileVersions keeps a file's versions with it after a rename or move.
+// Both paths are leading-slash data-relative.
 func (s *VersionService) RenameFileVersions(oldPath, newPath string) error {
-	oldPath = ensureLeadingSlash(oldPath)
-	newPath = ensureLeadingSlash(newPath)
-	if err := s.store.RenameFile(oldPath, newPath); err != nil {
-		return fmt.Errorf("rename version files: %w", err)
-	}
-	if err := s.repo.RenameFile(oldPath, newPath); err != nil {
-		return fmt.Errorf("rename version records: %w", err)
-	}
-	return nil
+	return s.repo.RenameFile(ensureLeadingSlash(oldPath), ensureLeadingSlash(newPath))
 }
 
-// RenameDirVersions updates version records and disk files when a directory
-// is renamed or moved. Affects all versions of files inside.
+// RenameDirVersions keeps the versions of every file inside a renamed or moved
+// directory with it.
 func (s *VersionService) RenameDirVersions(oldPath, newPath string) error {
-	oldPath = ensureLeadingSlash(oldPath)
-	newPath = ensureLeadingSlash(newPath)
-	if err := s.store.RenameDir(oldPath, newPath); err != nil {
-		return fmt.Errorf("rename version dir: %w", err)
-	}
-	if err := s.repo.RenameDir(oldPath, newPath); err != nil {
-		return fmt.Errorf("rename version dir records: %w", err)
-	}
-	return nil
+	return s.repo.RenameDir(ensureLeadingSlash(oldPath), ensureLeadingSlash(newPath))
 }
 
 func (s *VersionService) Count() (int64, error) {
 	return s.repo.Count()
 }
 
-// PurgeAll deletes every version record and its backing file.
-func (s *VersionService) PurgeAll() (int64, error) {
+// PurgeAll deletes every version record and its backing file. Returns how many went and how many could not be deleted.
+func (s *VersionService) PurgeAll() (deleted, failed int64, err error) {
 	versions, err := s.repo.ListOldestFirst()
 	if err != nil {
-		return 0, fmt.Errorf("list all versions for purge: %w", err)
+		return 0, 0, fmt.Errorf("list all versions for purge: %w", err)
 	}
-	var deleted int64
 	for _, v := range versions {
 		if err := s.deleteVersionRow(v); err != nil {
 			slog.Warn("purge-all: delete version", "id", v.ID, "error", err)
+			failed++
 			continue
 		}
 		deleted++
 	}
-	return deleted, nil
+	return deleted, failed, nil
 }
 
 // ApplyRetention prunes versions according to MaxCount (per-file),
@@ -311,18 +357,35 @@ func (s *VersionService) ApplyRetention() {
 	maxAge := domain.GetDuration(maxAgeStr)
 	maxStorage := domain.GetInt64(maxStorageStr)
 
-	paths, err := s.repo.ListAllPaths()
-	if err != nil {
-		slog.Warn("retention: list paths", "error", err)
-		return
-	}
-
-	cutoff := int64(0)
-	if maxAge > 0 {
-		cutoff = time.Now().Add(-maxAge).Unix()
-	}
-
 	perFileDeleted := 0
+	// Age covers the versions of trashed files too; the count is per live file
+	if maxAge > 0 {
+		cutoff := time.Now().Add(-maxAge).Unix()
+		oldest, err := s.repo.ListOldestFirst()
+		if err != nil {
+			slog.Warn("retention: list oldest", "error", err)
+		}
+		for _, v := range oldest {
+			if v.CreatedAt >= cutoff {
+				break
+			}
+			if err := s.deleteVersionRow(v); err != nil {
+				slog.Warn("retention: delete version", "id", v.ID, "error", err)
+				continue
+			}
+			perFileDeleted++
+		}
+	}
+
+	var paths []string
+	if maxCount > 0 {
+		var err error
+		if paths, err = s.repo.ListAllPaths(); err != nil {
+			slog.Warn("retention: list paths", "error", err)
+			return
+		}
+	}
+
 	for _, p := range paths {
 		versions, err := s.repo.ListByPath(p)
 		if err != nil {
@@ -330,9 +393,7 @@ func (s *VersionService) ApplyRetention() {
 			continue
 		}
 		for i, v := range versions {
-			countExceeded := maxCount > 0 && i >= maxCount
-			ageExceeded := cutoff > 0 && v.CreatedAt < cutoff
-			if !countExceeded && !ageExceeded {
+			if i < maxCount {
 				continue
 			}
 			if err := s.deleteVersionRow(v); err != nil {
@@ -383,6 +444,7 @@ func (s *VersionService) ApplyRetention() {
 // StartRetention runs ApplyRetention on an interval in a background goroutine.
 func (s *VersionService) StartRetention(interval time.Duration) {
 	go func() {
+		s.ApplyRetention()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for range ticker.C {

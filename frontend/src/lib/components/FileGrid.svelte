@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import type { FileInfo } from "#lib/types.ts";
+	import { rowKey } from "#lib/utils.ts";
 	import VirtualGrid from "./VirtualGrid.svelte";
 	import FileCard from "./FileCard.svelte";
 	import EmptyState from "./EmptyState.svelte";
@@ -63,13 +65,15 @@
 	});
 
 	$effect(() => {
-		if (!highlightName || items.length === 0 || !scrollEl) return;
-		const idx = items.findIndex((i) => i.name === highlightName);
+		if (!highlightName || !scrollEl) return;
+		// Untracked: a refresh must not flash and scroll again
+		const idx = untrack(() => items.findIndex((i) => i.name === highlightName));
 		if (idx === -1) return;
 
 		const el = scrollEl;
 		const name = highlightName;
 		let rafId1: number, rafId2: number;
+		let flashed: HTMLElement | null = null;
 		let t1: ReturnType<typeof setTimeout>, t2: ReturnType<typeof setTimeout>, t3: ReturnType<typeof setTimeout>;
 
 		rafId1 = requestAnimationFrame(() => {
@@ -83,6 +87,7 @@
 			t1 = setTimeout(() => {
 				const card = el.querySelector<HTMLElement>(`[data-file-name="${CSS.escape(name)}"]`);
 				if (card) {
+					flashed = card;
 					card.style.transition = "none";
 					card.style.backgroundColor = "color-mix(in oklch, var(--accent-brand) 30%, transparent)";
 					t2 = setTimeout(() => {
@@ -104,6 +109,10 @@
 			clearTimeout(t1);
 			clearTimeout(t2);
 			clearTimeout(t3);
+			if (flashed) {
+				flashed.style.transition = "";
+				flashed.style.backgroundColor = "";
+			}
 		};
 	});
 </script>
@@ -111,7 +120,7 @@
 {#if items.length === 0}
 	<EmptyState title="This folder is empty" />
 {:else}
-	<VirtualGrid {items} itemWidth={minItemWidth} {itemHeight} {gap} bind:scrollEl>
+	<VirtualGrid {items} getKey={(i) => rowKey(items[i].path, i)} itemWidth={minItemWidth} {itemHeight} {gap} bind:scrollEl>
 		{#snippet cell({ item })}
 			<FileCard
 				item={item as FileInfo}

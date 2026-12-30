@@ -18,4 +18,7 @@ for dir in "${ONYX_CONFIG:-config}" "${ONYX_DATA:-data}" "${ONYX_CACHE:-.cache}"
 	fi
 done
 
+# The database in here holds the admin password hash
+[ -L "${ONYX_CONFIG:-config}" ] || chmod 700 "${ONYX_CONFIG:-config}" || echo "warning: cannot make the config folder private" >&2
+
 exec gosu "$PUID:$PGID" /onyx

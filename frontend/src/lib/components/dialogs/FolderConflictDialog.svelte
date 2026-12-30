@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+	import { onMount } from "svelte";
 	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import { Checkbox } from "#lib/components/ui/checkbox/index.js";
@@ -30,6 +31,8 @@
 	let index = $state(0);
 	let applyToAll = $state(false);
 	const resolutions: Record<string, FolderResolution> = {};
+
+	onMount(() => { versioningEnabled.refresh(); });
 
 	const current = $derived(conflicts[index]);
 	const total = $derived(conflicts.length);

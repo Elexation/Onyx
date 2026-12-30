@@ -34,6 +34,7 @@ func (s *stubTrashRepo) Insert(item *domain.TrashItem) error                 { r
 func (s *stubTrashRepo) GetByID(id string) (*domain.TrashItem, error)        { return nil, nil }
 func (s *stubTrashRepo) List() ([]domain.TrashItem, error)                   { return nil, nil }
 func (s *stubTrashRepo) Delete(id string) error                              { return nil }
+func (s *stubTrashRepo) DeleteRestored(*domain.TrashItem, string) error      { return nil }
 func (s *stubTrashRepo) DeleteAll() ([]domain.TrashItem, error)              { return nil, nil }
 func (s *stubTrashRepo) Count() (int, error)                                 { return 0, nil }
 func (s *stubTrashRepo) TotalSize() (int64, error)                           { return 0, nil }
@@ -344,7 +345,7 @@ func TestCleanUploadPaths(t *testing.T) {
 		// handle-relative, so nothing else bounds these.
 		{"too deep", "/", deep, ErrUploadInvalidPath},
 		{"segment too long", "/", strings.Repeat("x", maxUploadSegmentLen+1), ErrUploadInvalidPath},
-		{"path too long", "/", strings.Repeat("ab/", maxUploadPathLen) + "f", ErrUploadInvalidPath},
+		{"path too long", "/", strings.Repeat(strings.Repeat("x", 250)+"/", 20) + "f", ErrUploadInvalidPath},
 	}
 
 	for _, tc := range cases {

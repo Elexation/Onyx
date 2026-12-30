@@ -18,7 +18,7 @@
 		return parts.map((name, i) => ({
 			name,
 			href: filesRoute(parts.slice(0, i + 1).join("/")),
-			dirPath: parts.slice(0, i + 1).join("/"),
+			dirPath: "/" + parts.slice(0, i + 1).join("/"),
 			isLast: i === parts.length - 1,
 		}));
 	});

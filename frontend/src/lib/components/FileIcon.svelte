@@ -121,7 +121,6 @@
 		if (dir) return Folder;
 		if (mime) {
 			if (DOC_TYPES.has(mime)) return FileText;
-			if (mime.startsWith("text/")) return FileText;
 			if (mime.startsWith("image/")) return Image;
 			if (mime.startsWith("video/")) return Video;
 			if (mime.startsWith("audio/")) return Music;
@@ -131,6 +130,8 @@
 		const ext = getExt(n);
 		// hasOwn, not `in`: a name like "a.__proto__" would resolve to an inherited key
 		if (Object.hasOwn(EXT_ICON, ext)) return EXT_ICON[ext];
+		// After the name: source code is text/* too
+		if (mime?.startsWith("text/")) return FileText;
 		return File;
 	}
 

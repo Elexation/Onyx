@@ -36,7 +36,16 @@ export async function updateSettings(updates: Record<string, string>): Promise<{
 }
 
 // The server rotates the session, so adopt its new CSRF token or every later write 403s
-export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
-	const res = await request<{ csrfToken?: string }>("POST", "/api/auth/change-password", { currentPassword, newPassword });
+export async function changePassword(
+	currentPassword: string,
+	newPassword: string,
+	revokeTokens: boolean,
+): Promise<{ tokensRevoked?: boolean }> {
+	const res = await request<{ csrfToken?: string; tokensRevoked?: boolean }>("POST", "/api/auth/change-password", {
+		currentPassword,
+		newPassword,
+		revokeTokens,
+	});
 	if (res?.csrfToken) setCsrfToken(res.csrfToken);
+	return res;
 }

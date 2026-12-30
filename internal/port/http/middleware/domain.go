@@ -15,7 +15,7 @@ func DomainCanon(canonicalDomain string, trustedProxy bool) func(http.Handler) h
 				host, port = h, p
 			}
 
-			if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
 				next.ServeHTTP(w, r)
 				return
 			}

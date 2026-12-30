@@ -27,7 +27,7 @@
 	const currentIndex = $derived(siblings.findIndex((s) => s.path === file.path));
 
 	const hasPrev = $derived(currentIndex > 0);
-	const hasNext = $derived(currentIndex < siblings.length - 1);
+	const hasNext = $derived(currentIndex >= 0 && currentIndex < siblings.length - 1);
 
 	function prev() {
 		if (hasPrev) onnavigate(siblings[currentIndex - 1]);
@@ -38,6 +38,8 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		// Alt+arrows are the browser's Back and Forward
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		if (e.key === "ArrowLeft") {
 			e.preventDefault();
 			prev();
@@ -78,7 +80,7 @@
 			>
 				&larr; Prev
 			</Button>
-			<span class="text-meta tabular-nums">{currentIndex + 1} / {siblings.length}</span>
+			<span class="text-meta tabular-nums">{currentIndex >= 0 ? currentIndex + 1 : "-"} / {siblings.length}</span>
 			<Button variant="ghost" class="min-h-[44px] px-2.5 text-meta"
 				disabled={!hasNext}
 				onclick={next}

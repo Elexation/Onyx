@@ -26,7 +26,8 @@ func TestCopyIntoSelf_AliasedDestination(t *testing.T) {
 		dests = append(dests, `/Foo\sub`, `/x\..\Foo`)
 	}
 	for _, d := range dests {
-		for _, op := range []func([]string, string) []OpResult{s.Copy, s.Move} {
+		copyOp := func(paths []string, dst string) []OpResult { return s.Copy(t.Context(), paths, dst) }
+		for _, op := range []func([]string, string) []OpResult{copyOp, s.Move} {
 			res := op([]string{"/Foo"}, d)
 			if res[0].Success || res[0].Error == "" {
 				t.Errorf("destination %q: want into-itself error, got %+v", d, res[0])
@@ -76,7 +77,7 @@ func TestMoveCopy_LockDestination(t *testing.T) {
 	if res := s.Move([]string{"/src/a.txt"}, "/dst"); !res[0].Success {
 		t.Fatalf("move: %+v", res[0])
 	}
-	res := s.Copy([]string{"/src/b.txt"}, "/dst")
+	res := s.Copy(t.Context(), []string{"/src/b.txt"}, "/dst")
 	if !res[0].Success {
 		t.Fatalf("copy: %+v", res[0])
 	}

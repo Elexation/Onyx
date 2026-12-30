@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Elexation/onyx/internal/service"
@@ -36,6 +37,10 @@ func (h *UploadHandler) CheckConflicts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conflicts, err := h.files.CheckConflicts(req.TargetDir, req.Paths)
+	if errors.Is(err, service.ErrUploadInvalidPath) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+		return
+	}
 	if err != nil {
 		writeFileError(w, err)
 		return

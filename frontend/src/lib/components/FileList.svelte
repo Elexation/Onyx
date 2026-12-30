@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import type { FileInfo } from "#lib/types.ts";
+	import { rowKey } from "#lib/utils.ts";
 	import { formatFileSize, formatDate, formatRelativeShort } from "#lib/utils/format.js";
 	import { preferences } from "#lib/stores/preferences.svelte.js";
 	import { selection } from "#lib/stores/selection.svelte.js";
@@ -118,14 +120,16 @@
 	});
 
 	$effect(() => {
-		if (!highlightName || items.length === 0 || !scrollEl) return;
-		const idx = items.findIndex((i) => i.name === highlightName);
+		if (!highlightName || !scrollEl) return;
+		// Untracked: a refresh must not flash and scroll again
+		const idx = untrack(() => items.findIndex((i) => i.name === highlightName));
 		if (idx === -1) return;
 
 		const el = scrollEl;
 		const hdrEl = headerEl;
 		const name = highlightName;
 		let rafId1: number, rafId2: number;
+		let flashed: HTMLElement | null = null;
 		let t1: ReturnType<typeof setTimeout>, t2: ReturnType<typeof setTimeout>, t3: ReturnType<typeof setTimeout>;
 
 		rafId1 = requestAnimationFrame(() => {
@@ -138,6 +142,7 @@
 			t1 = setTimeout(() => {
 				const row = el.querySelector<HTMLElement>(`[data-file-name="${CSS.escape(name)}"]`);
 				if (row) {
+					flashed = row;
 					row.style.transition = "none";
 					row.style.backgroundColor = "color-mix(in oklch, var(--accent-brand) 30%, transparent)";
 					t2 = setTimeout(() => {
@@ -159,6 +164,10 @@
 			clearTimeout(t1);
 			clearTimeout(t2);
 			clearTimeout(t3);
+			if (flashed) {
+				flashed.style.transition = "";
+				flashed.style.backgroundColor = "";
+			}
 		};
 	});
 
@@ -196,7 +205,7 @@
 			{/snippet}
 			{#snippet children()}
 
-			<VirtualList {items} sizeKey={viewport.isMobile} estimateSize={() => (viewport.isMobile ? 64 : 48)} externalScrollEl={scrollEl}>
+			<VirtualList {items} getKey={(i) => rowKey(items[i].path, i)} sizeKey={viewport.isMobile} estimateSize={() => (viewport.isMobile ? 64 : 48)} externalScrollEl={scrollEl}>
 				{#snippet row({ item, style })}
 					{@const file = item as FileInfo}
 					{#if file.name === ".."}
@@ -281,7 +290,10 @@
 										onopen(file);
 									}}
 									onkeydown={(e) => handleRowKeydown(e, file)}
-									use:longpress={() => selection.toggle(file.path)}
+									use:longpress={() => {
+										// On tablets the menu opens next and acts on the selection, so never deselect
+										if (viewport.isMobile || !selection.has(file.path)) selection.toggle(file.path);
+									}}
 									use:draggable={{ path: file.path, isDir: file.isDir }}
 									use:droppable={{ path: file.path, ondrop, enabled: file.isDir }}
 									tabindex={0}

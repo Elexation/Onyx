@@ -56,10 +56,18 @@ func (s *EventStore) Record(eventType string, payload any) {
 }
 
 // Since returns events with id > cursor (oldest first), capped at limit,
-// alongside the current min/max event ids. Callers detect cursor staleness
-// when cursor < minID-1 (events pruned past the client's position).
+// alongside the oldest id still kept and the newest id ever issued. Callers
+// detect cursor staleness when cursor < minID-1 (events pruned past the
+// client's position); with every event pruned, minID is maxID+1.
 func (s *EventStore) Since(cursor int64, limit int) (events []Event, minID, maxID int64, err error) {
-	if err := s.db.QueryRow("SELECT COALESCE(MIN(id), 0), COALESCE(MAX(id), 0) FROM events").Scan(&minID, &maxID); err != nil {
+	if maxID, err = s.LatestID(); err != nil {
+		return nil, 0, 0, err
+	}
+	// Nothing new? The usual poll ends here.
+	if maxID == cursor {
+		return nil, 0, maxID, nil
+	}
+	if err := s.db.QueryRow("SELECT COALESCE(MIN(id), ?) FROM events", maxID+1).Scan(&minID); err != nil {
 		return nil, 0, 0, fmt.Errorf("events: bounds: %w", err)
 	}
 
@@ -84,11 +92,11 @@ func (s *EventStore) Since(cursor int64, limit int) (events []Event, minID, maxI
 	return events, minID, maxID, rows.Err()
 }
 
-// LatestID returns the current max event id (0 if empty). Used by the
-// bootstrap path to anchor a fresh client without dumping history.
+// LatestID returns the newest event id ever issued, pruned or not. 0 if none.
+// Used by the bootstrap path to anchor a fresh client without dumping history.
 func (s *EventStore) LatestID() (int64, error) {
 	var id int64
-	if err := s.db.QueryRow("SELECT COALESCE(MAX(id), 0) FROM events").Scan(&id); err != nil {
+	if err := s.db.QueryRow("SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'events'").Scan(&id); err != nil {
 		return 0, fmt.Errorf("events: latest: %w", err)
 	}
 	return id, nil
@@ -151,13 +159,12 @@ type TrashChangedPayload struct {
 }
 
 type VersionChangedPayload struct {
-	Kind   string `json:"kind"` // add | restore | delete | retention
-	FileID int64  `json:"fileId,omitempty"`
-	ID     int64  `json:"id,omitempty"`
+	Kind string `json:"kind"` // add | restore | delete | retention
+	ID   int64  `json:"id,omitempty"`
 }
 
 type ShareChangedPayload struct {
-	Kind string `json:"kind"` // create | revoke | expired
+	Kind string `json:"kind"` // create | revoke | expired | orphaned | cascade | rewrite
 	ID   int64  `json:"id,omitempty"`
 }
 

@@ -33,6 +33,8 @@
 			shares = res.shares;
 			loadError = false;
 		} catch {
+			// A failed background refresh keeps the list that is showing
+			if (!loading) return;
 			loadError = true;
 			toast.error("Failed to load shares");
 		} finally {
@@ -57,12 +59,13 @@
 	}
 
 	async function handleDelete() {
-		if (!deleteTarget) return;
+		const target = deleteTarget;
+		if (!target) return;
 		submitting = true;
 		try {
-			await deleteShare(deleteTarget.id);
-			sharedPaths.remove(deleteTarget.filePath);
-			shares = shares.filter((s) => s.id !== deleteTarget!.id);
+			await deleteShare(target.id);
+			sharedPaths.remove(target.filePath);
+			shares = shares.filter((s) => s.id !== target.id);
 			toast.success("Share link revoked");
 			deleteConfirmOpen = false;
 			deleteTarget = null;
@@ -201,7 +204,7 @@
 
 <!-- Delete Confirmation -->
 <AlertDialog.Root bind:open={deleteConfirmOpen}>
-	<AlertDialog.Content>
+	<AlertDialog.Content escapeKeydownBehavior={submitting ? "ignore" : "close"}>
 		<AlertDialog.Header>
 			<AlertDialog.Title>Revoke share link?</AlertDialog.Title>
 			<AlertDialog.Description>

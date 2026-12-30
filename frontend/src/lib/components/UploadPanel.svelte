@@ -114,16 +114,13 @@
 	function formatEta(seconds: number | null): string {
 		if (seconds === null || seconds <= 0) return "";
 		if (seconds > 86400) return "calculating...";
-		if (seconds < 60) {
-			const s = Math.max(5, Math.round(seconds / 5) * 5);
-			return `${s}s left`;
-		}
-		if (seconds < 3600) {
-			const m = Math.max(1, Math.round(seconds / 60));
-			return `${m}m left`;
-		}
-		const h = Math.floor(seconds / 3600);
-		const m = Math.round((seconds % 3600) / 60);
+		const s = Math.max(5, Math.round(seconds / 5) * 5);
+		if (s < 60) return `${s}s left`;
+		// Round once, then split, so 59.9 minutes becomes 1h and not 60m
+		const minutes = Math.round(seconds / 60);
+		if (minutes < 60) return `${minutes}m left`;
+		const h = Math.floor(minutes / 60);
+		const m = minutes % 60;
 		return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
 	}
 
@@ -151,7 +148,19 @@
 	const visible = $derived(uploadState.hasItems || uploadState.preparing || uploadState.scanning);
 
 	$effect(() => {
-		if (!visible) confirmingCancel = false;
+		if (!visible || uploadState.isComplete) confirmingCancel = false;
+	});
+
+	// Warn on unload while uploads run, since unload kills Uppy
+	$effect(() => {
+		const handler = (e: BeforeUnloadEvent) => {
+			if (uploadState.busy) {
+				e.preventDefault();
+				e.returnValue = "";
+			}
+		};
+		window.addEventListener("beforeunload", handler);
+		return () => window.removeEventListener("beforeunload", handler);
 	});
 
 	// Toasts stack above the panel through this variable, so they never cover its buttons
@@ -201,7 +210,7 @@
 						{totalFileCount} upload{totalFileCount !== 1 ? "s" : ""} complete
 					{/if}
 				{:else}
-					{#if uploadState.totalProgress >= 100}
+					{#if uploadState.totalBytesUploaded >= uploadState.totalBytes}
 						Finalizing...
 					{:else}
 						{#if singleGroupName}

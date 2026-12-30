@@ -2,6 +2,9 @@
 	import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.js";
 	import { goto } from "$app/navigation";
 	import { logout } from "#lib/auth.svelte.js";
+	import { uploadState } from "#lib/stores/upload.svelte.js";
+	import { cancelAll } from "#lib/upload/uppy.js";
+	import CancelUploadDialog from "#lib/components/dialogs/CancelUploadDialog.svelte";
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
 	import FileTextIcon from "@lucide/svelte/icons/file-text";
 	import LogOutIcon from "@lucide/svelte/icons/log-out";
@@ -11,6 +14,19 @@
 		name?: string;
 	}
 	let { name = "admin" }: Props = $props();
+	let confirmingSignOut = $state(false);
+
+	function signOut() {
+		if (uploadState.busy) confirmingSignOut = true;
+		else logout();
+	}
+
+	function stopAndSignOut() {
+		confirmingSignOut = false;
+		cancelAll();
+		logout();
+	}
+
 	const initial = $derived((name[0] ?? "a").toUpperCase());
 </script>
 
@@ -26,7 +42,7 @@
 		API Reference
 	</DropdownMenu.Item>
 	<DropdownMenu.Separator />
-	<DropdownMenu.Item variant="destructive" onclick={logout}>
+	<DropdownMenu.Item variant="destructive" onclick={signOut}>
 		<LogOutIcon />
 		Sign out
 	</DropdownMenu.Item>
@@ -62,3 +78,12 @@
 		{@render menuItems()}
 	</DropdownMenu.Content>
 </DropdownMenu.Root>
+
+{#if confirmingSignOut}
+	<CancelUploadDialog
+		title="Stop upload and sign out?"
+		confirmLabel="Stop and sign out"
+		onconfirm={stopAndSignOut}
+		oncancel={() => (confirmingSignOut = false)}
+	/>
+{/if}

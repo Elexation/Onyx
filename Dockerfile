@@ -19,7 +19,7 @@ FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e7436
 RUN sed -i 's/Components: main/Components: main non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources && \
 	apt-get update && apt-get install -y --no-install-recommends \
 	ffmpeg \
-	intel-media-va-driver-non-free \
+	$([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver-non-free) \
 	mesa-va-drivers \
 	gosu \
 	curl \

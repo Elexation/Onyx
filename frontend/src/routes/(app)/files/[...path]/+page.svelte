@@ -1,8 +1,10 @@
 <script lang="ts">
-	import { untrack } from "svelte";
+	import { onDestroy, untrack } from "svelte";
 	import { page } from "$app/state";
 	import { goto, replaceState } from "$app/navigation";
-	import { listDirectory, getDownloadUrl, getZipDownloadUrl, move, mkdir } from "#lib/api/files.js";
+	import { listDirectory, getDownloadUrl, move, mkdir } from "#lib/api/files.js";
+	import { downloadZip, startDownload } from "#lib/download.ts";
+	import { paced } from "#lib/api.ts";
 	import { basename, filesRoute } from "#lib/utils.ts";
 	import { checkConflicts, type ConflictInfo } from "#lib/api/upload.js";
 	import type { DirectoryListing, FileInfo } from "#lib/types.ts";
@@ -47,7 +49,8 @@
 
 	const path = $derived(page.params.path ?? "");
 
-	let listing = $state<DirectoryListing | null>(null);
+	// Raw: only ever replaced whole, and proxies make large folders slow
+	let listing = $state.raw<DirectoryListing | null>(null);
 	let error = $state<string | null>(null);
 	let loading = $state(true);
 	let showLoading = $state(false);
@@ -94,6 +97,14 @@
 		}
 	});
 
+	let destroyed = false;
+	onDestroy(() => { destroyed = true; });
+	// A folder scan or name check can outlive the page, and then no prompt can open
+	function abandoned() {
+		if (destroyed) toast.error("Upload not started, because it needed an answer on the Files page");
+		return destroyed;
+	}
+
 	// Upload state
 	let conflictOpen = $state(false);
 	let conflictPairs = $state<ConflictPair[]>([]);
@@ -137,7 +148,15 @@
 		try {
 			const result = await listDirectory(dirPath);
 			if (isCancelled?.()) return;
+			if (!result.items) {
+				// The address is a file, so open its folder with the file highlighted
+				const at = dirPath.lastIndexOf("/");
+				goto(filesRoute(at > 0 ? dirPath.slice(0, at) : ""), { replace: true, state: { highlight: dirPath.slice(at + 1) } });
+				return;
+			}
 			listing = result;
+			// Items deleted, moved or renamed elsewhere must not stay selected
+			selection.retain(new Set(result.items.map((i) => i.path)));
 			if (isRefresh) error = null;
 		} catch (e) {
 			if (isCancelled?.()) return;
@@ -191,7 +210,7 @@
 		replaceState(page.url.href, {});
 
 		clearTimeout(highlightTimer);
-		highlightTimer = setTimeout(() => { highlightName = null; }, 2000);
+		highlightTimer = setTimeout(() => { highlightName = null; }, 2400);
 	});
 
 	// Hoisted Intl.Collator: per-call localeCompare loads locale data each
@@ -232,7 +251,8 @@
 	});
 
 	const sorted = $derived.by(() => {
-		if (!listing) return [];
+		// While a folder loads, listing still holds the last one
+		if (!listing || loading) return [];
 		const dirs = listing.items.filter((f) => f.isDir);
 		const files = listing.items.filter((f) => !f.isDir);
 		const { sortField, sortDir } = preferences;
@@ -251,12 +271,31 @@
 		preferences.viewMode = mode;
 	}
 
+	// One listing at a time: overlapping ones pile up, and an older reply could land last
+	interface Refetch { gen: number; again: boolean; done: Promise<void> }
+	let refetching: Refetch | null = null;
+	function refetch(): Promise<void> {
+		// One for a folder left behind doesn't count
+		if (refetching?.gen === navGen) {
+			refetching.again = true;
+			return refetching.done;
+		}
+		const run: Refetch = { gen: navGen, again: false, done: Promise.resolve() };
+		refetching = run;
+		run.done = (async () => {
+			do {
+				run.again = false;
+				await load(path, { isRefresh: true, isCancelled: () => run.gen !== navGen });
+			} while (run.again && run.gen === navGen && !destroyed);
+		})().finally(() => { if (refetching === run) refetching = null; });
+		return run.done;
+	}
+
 	async function refresh() {
-		const myGen = navGen;
 		refreshing = true;
 		try {
 			await Promise.all([
-				load(path, { isRefresh: true, isCancelled: () => myGen !== navGen }),
+				refetch(),
 				new Promise((r) => setTimeout(r, 400)),
 			]);
 		} finally {
@@ -274,13 +313,7 @@
 			previewFile = item;
 			previewOpen = true;
 		} else {
-			const a = document.createElement("a");
-			a.href = getDownloadUrl(item.path);
-			a.download = item.name;
-			a.target = "_blank";
-			document.body.appendChild(a);
-			a.click();
-			document.body.removeChild(a);
+			startDownload(getDownloadUrl(item.path), item.name);
 		}
 	}
 
@@ -291,24 +324,12 @@
 		if (paths.length === 1) {
 			const item = sorted.find((i) => i.path === paths[0]);
 			if (item && !item.isDir) {
-				const a = document.createElement("a");
-				a.href = getDownloadUrl(item.path);
-				a.download = item.name;
-				a.target = "_blank";
-				document.body.appendChild(a);
-				a.click();
-				document.body.removeChild(a);
+				startDownload(getDownloadUrl(item.path), item.name);
 				return;
 			}
 		}
 
-		const a = document.createElement("a");
-		a.href = getZipDownloadUrl(paths);
-		a.download = "";
-		a.target = "_blank";
-		document.body.appendChild(a);
-		a.click();
-		document.body.removeChild(a);
+		downloadZip(paths);
 	}
 
 	function handleRename(item: FileInfo) {
@@ -345,6 +366,10 @@
 	}
 
 	async function handlePaste() {
+		if (clipboard.pasting) {
+			toast.info("Still pasting the previous items");
+			return;
+		}
 		if (!clipboard.hasItems) return;
 		try {
 			const results = await clipboard.paste(path || "/");
@@ -442,6 +467,7 @@
 			if (!level) byDepth.set(depth, (level = []));
 			level.push(rel);
 		}
+		let failed = 0;
 		const POOL = 6;
 		for (const depth of [...byDepth.keys()].sort((a, b) => a - b)) {
 			const level = byDepth.get(depth)!;
@@ -451,25 +477,25 @@
 					const rel = level[next++];
 					const full = targetDir === "/" ? `/${rel}` : `${targetDir}/${rel}`;
 					try {
-						await mkdir(full);
-					} catch {
-						// Already exists, or created by a sibling file write; ignore.
+						await paced(() => mkdir(full));
+					} catch (e) {
+						// Fine if a sibling's upload or an earlier drop made it
+						if ((e as Error).message !== "a folder with this name already exists") failed++;
 					}
 				}
 			};
 			await Promise.all(Array.from({ length: Math.min(POOL, level.length) }, worker));
 		}
+		if (failed > 0) toast.error(`${failed} empty folder${failed === 1 ? "" : "s"} couldn't be created`);
 	}
 
-	async function uniqueFolderName(targetDir: string, base: string): Promise<string> {
+	// taken holds lowercased names the same drop already uses
+	async function uniqueFolderName(targetDir: string, base: string, taken: Set<string>): Promise<string> {
 		for (let n = 1; n < 1000; n++) {
 			const candidate = `${base} (${n})`;
-			try {
-				const { conflicts } = await checkConflicts(targetDir, [candidate]);
-				if (conflicts.length === 0) return candidate;
-			} catch {
-				return candidate;
-			}
+			if (taken.has(candidate.toLowerCase())) continue;
+			const { conflicts } = await checkConflicts(targetDir, [candidate]);
+			if (conflicts.length === 0) return candidate;
 		}
 		return `${base} (${Date.now()})`;
 	}
@@ -546,6 +572,7 @@
 
 		// Gate very large drops behind a confirmation before any heavy work.
 		if (!opts.confirmedLarge && files.length > LARGE_UPLOAD_THRESHOLD) {
+			if (abandoned()) return;
 			pendingUploadFiles = files;
 			pendingEmptyDirs = emptyDirs;
 			pendingTargetDir = targetDir;
@@ -597,6 +624,7 @@
 					await applyFolderUpload(targetDir, files, emptyDirs, {}, {}, new Set(), undefined, cancelled);
 					return;
 				}
+				if (abandoned()) return;
 				pendingUploadFiles = files;
 				pendingEmptyDirs = emptyDirs;
 				pendingTargetDir = targetDir;
@@ -632,6 +660,7 @@
 			}
 			if (cancelled()) return;
 			if (conflicts.length > 0) {
+				if (abandoned()) return;
 				pendingUploadFiles = files;
 				pendingTargetDir = targetDir;
 				conflictPairs = toConflictPairs(conflicts, files);
@@ -717,13 +746,30 @@
 			const strategyByTop: Record<string, string> = {};
 			const folderRenames: Record<string, string> = {};
 			const skip = new Set<string>();
-			for (const [name, res] of Object.entries(resolutions)) {
-				if (res === "skip") skip.add(name);
-				else if (res === "merge") strategyByTop[name] = "replace";
-				else if (res === "keepBoth") folderRenames[name] = await uniqueFolderName(targetDir, name);
-				if (cancelled()) return;
+			const taken = new Set([...pendingUploadFiles.map(relOf), ...pendingEmptyDirs].map((rel) => topOf(rel).toLowerCase()));
+			try {
+				for (const [name, res] of Object.entries(resolutions)) {
+					if (res === "skip") skip.add(name);
+					else if (res === "merge") strategyByTop[name] = "replace";
+					else if (res === "keepBoth") {
+						folderRenames[name] = await uniqueFolderName(targetDir, name, taken);
+						taken.add(folderRenames[name].toLowerCase());
+					}
+					if (cancelled()) return;
+				}
+			} catch {
+				// Never upload blind, as in handleUpload
+				if (!cancelled()) {
+					toast.error("Couldn't check for existing files. Upload not started");
+					handleConflictCancel();
+				}
+				return;
 			}
 			if (pendingLoosePairs) {
+				if (abandoned()) {
+					handleConflictCancel();
+					return;
+				}
 				// Chain to the loose subset's dialog; the upload starts when it
 				// resolves (pending files stay put until then).
 				pendingFolderCtx = { strategyByTop, folderRenames, skip };
@@ -742,7 +788,7 @@
 		}
 	}
 
-	// Refetch on change-feed events, throttled (300ms, 2.5s while uploading) so a thumb burst refetches once
+	// Refetch on change-feed events, throttled (300ms, 2.5s while uploading)
 	$effect(() => {
 		const dir = normalizeDir(path);
 		const isInDir = (parent: string) => parent === dir;
@@ -756,13 +802,17 @@
 			const wait = uploadState.activeCount > 0 ? 2500 : 300;
 			refetchTimer = setTimeout(() => {
 				refetchTimer = null;
-				const myGen = navGen;
-				load(path, { isRefresh: true, isCancelled: () => myGen !== navGen });
+				refetch();
 			}, wait);
 		};
 
 		const offFile = changes.on("file.changed", (p) => {
 			if (isInDir(p.parentPath)) {
+				scheduleRefetch();
+				return;
+			}
+			// Something here moved to another folder
+			if (p.oldPath && isInDir(p.oldPath.slice(0, p.oldPath.lastIndexOf("/")) || "/")) {
 				scheduleRefetch();
 				return;
 			}
@@ -789,15 +839,10 @@
 				}
 			}
 		});
-		const offThumb = changes.on("thumb.ready", (p) => {
-			const parent = p.path.substring(0, p.path.lastIndexOf("/")) || "/";
-			if (isInDir(parent)) scheduleRefetch();
-		});
 		const offBehind = changes.onBehind(scheduleRefetch);
 		return () => {
 			if (refetchTimer) clearTimeout(refetchTimer);
 			offFile();
-			offThumb();
 			offBehind();
 		};
 	});
@@ -835,10 +880,6 @@
 			}
 		},
 		"escape": () => {
-			if (bgMenuOpen) {
-				bgMenuOpen = false;
-				return;
-			}
 			if (previewOpen) {
 				previewOpen = false;
 				previewFile = null;
@@ -856,6 +897,16 @@
 		},
 	};
 </script>
+
+<!-- The background menu sits outside the shortcuts element, so it needs its own Escape -->
+<svelte:window
+	onkeydown={(e) => {
+		if (bgMenuOpen && e.key === "Escape") {
+			e.preventDefault();
+			bgMenuOpen = false;
+		}
+	}}
+/>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div
@@ -941,7 +992,7 @@
 </div>
 
 {#if bgMenuOpen}
-	<!-- Backdrop: click-to-close. Keyboard equivalent is Escape (handled at page level). -->
+	<!-- Backdrop: click-to-close. Keyboard equivalent is Escape (window handler above). -->
 	<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 	<div class="fixed inset-0 z-50" onclick={() => (bgMenuOpen = false)} oncontextmenu={(e) => { e.preventDefault(); bgMenuOpen = false; }}></div>
 	<div
@@ -1041,7 +1092,7 @@
 {#if previewOpen && previewFile}
 	<PreviewModal
 		bind:file={previewFile}
-		items={listing?.items ?? []}
+		items={sorted}
 		onclose={() => { previewOpen = false; previewFile = null; }}
 	/>
 {/if}

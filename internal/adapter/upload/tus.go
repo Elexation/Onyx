@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -51,6 +52,14 @@ func NewTusHandler(storeDir string, basePath string, files *service.FileService,
 		return nil, fmt.Errorf("create upload store dir: %w", err)
 	}
 
+	// Locks from the last run: in a container the new process can have the same id, so they'd look held
+	for _, ext := range []string{"*.lock", "*.stop"} {
+		left, _ := filepath.Glob(filepath.Join(storeDir, ext))
+		for _, p := range left {
+			os.Remove(p)
+		}
+	}
+
 	store := filestore.New(storeDir)
 	locker := filelocker.New(storeDir)
 
@@ -89,9 +98,12 @@ func NewTusHandler(storeDir string, basePath string, files *service.FileService,
 			tusFile := filepath.Join(storeDir, uploadID)
 			if replaceForbidden(hook) {
 				slog.Warn("upload token tried to replace a file", "id", uploadID, "file", filename)
-				os.Remove(tusFile)
-				os.Remove(tusFile + ".info")
+				removeStaged(tusFile)
 				return tusd.HTTPResponse{}, errReplaceNotAllowed
+			}
+			// Lets recoverUploads finish the job if the server stops in here
+			if err := os.WriteFile(tusFile+finalizingExt, nil, 0644); err != nil {
+				slog.Warn("mark upload as finalizing", "id", uploadID, "error", err)
 			}
 			finalPath, ferr := files.CompleteUpload(targetDir, relativePath, strategy, tusFile)
 
@@ -106,8 +118,7 @@ func NewTusHandler(storeDir string, basePath string, files *service.FileService,
 				// HEAD offset==length and report success without finalize ever
 				// running. Remove it so retries recreate and re-finalize; the
 				// client's best-effort DELETE then 404s harmlessly.
-				os.Remove(tusFile)
-				os.Remove(tusFile + ".info")
+				removeStaged(tusFile)
 				// Sanitized errors only: raw ferr text (paths, syscall detail)
 				// would be written verbatim into the response body by tusd.
 				// Collisions get a non-retryable 422 (NOT 409/5xx; tus clients
@@ -127,6 +138,7 @@ func NewTusHandler(storeDir string, basePath string, files *service.FileService,
 				return tusd.HTTPResponse{}, errFinalizeFailed
 			}
 
+			markFinalized(tusFile)
 			slog.Info("upload complete", "file", finalPath)
 			return tusd.HTTPResponse{}, nil
 		},
@@ -181,13 +193,80 @@ func NewTusHandler(storeDir string, basePath string, files *service.FileService,
 		settings: settings,
 	}
 
+	th.recoverUploads(files)
 	go th.cleanupStaleUploads()
 
 	return th, nil
 }
 
+// Markers beside a byte-complete staged upload
+const (
+	finalizingExt = ".finalizing"
+	doneExt       = ".done"
+)
+
+func removeStaged(tusFile string) {
+	for _, ext := range []string{"", ".info", finalizingExt, doneExt} {
+		os.Remove(tusFile + ext)
+	}
+}
+
+func markFinalized(tusFile string) {
+	if err := os.Rename(tusFile+finalizingExt, tusFile+doneExt); err != nil {
+		slog.Warn("mark upload as finalized", "file", tusFile, "error", err)
+	}
+}
+
+// recoverUploads handles uploads whose bytes all arrived before the server stopped. tusd tells a resuming client they
+// succeeded, so finish them, or drop them so the client sends them again.
+func (t *TusHandler) recoverUploads(files *service.FileService) {
+	infos, _ := filepath.Glob(filepath.Join(t.storedir, "*.info"))
+	for _, infoPath := range infos {
+		tusFile := strings.TrimSuffix(infoPath, ".info")
+		var up tusd.FileInfo
+		data, err := os.ReadFile(infoPath)
+		if err != nil || json.Unmarshal(data, &up) != nil {
+			continue
+		}
+		if st, err := os.Stat(tusFile); err != nil || st.Size() != up.Size {
+			continue
+		}
+		if _, err := os.Stat(tusFile + doneExt); err == nil {
+			continue
+		}
+		if _, err := os.Stat(tusFile + finalizingExt); err != nil {
+			slog.Warn("upload was never finalized, dropping it so the client sends it again", "id", up.ID)
+			removeStaged(tusFile)
+			continue
+		}
+		rel := up.MetaData["relativePath"]
+		if rel == "" {
+			rel = up.MetaData["name"]
+		}
+		finalPath, err := files.CompleteUpload(up.MetaData["targetDir"], rel, up.MetaData["conflictStrategy"], tusFile)
+		if err != nil {
+			slog.Error("finalize interrupted upload", "id", up.ID, "error", err)
+			removeStaged(tusFile)
+			continue
+		}
+		markFinalized(tusFile)
+		slog.Info("interrupted upload complete", "file", finalPath)
+	}
+}
+
 func (t *TusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t.handler.ServeHTTP(w, r)
+	if id := strings.Trim(r.URL.Path, "/"); r.Method == http.MethodDelete && id != "" {
+		t.removeOrphanMarkers(id)
+	}
+}
+
+func (t *TusHandler) removeOrphanMarkers(id string) {
+	tusFile := filepath.Join(t.storedir, id)
+	if _, err := os.Lstat(tusFile); os.IsNotExist(err) {
+		os.Remove(tusFile + doneExt)
+		os.Remove(tusFile + finalizingExt)
+	}
 }
 
 // cleanupStaleUploads drops staging files idle 24h (1h if empty) and orphaned .info files
@@ -213,8 +292,16 @@ func (t *TusHandler) doCleanup() {
 			continue
 		}
 		name := entry.Name()
-		info, err := entry.Info()
+		// Not entry.Info: Windows leaves the directory entry's size and time behind while a file is being written
+		info, err := os.Stat(filepath.Join(t.storedir, name))
 		if err != nil {
+			continue
+		}
+		switch filepath.Ext(name) {
+		case ".lock", ".stop":
+			continue
+		case finalizingExt, doneExt:
+			t.removeOrphanMarkers(strings.TrimSuffix(name, filepath.Ext(name)))
 			continue
 		}
 		if strings.HasSuffix(name, ".info") {
@@ -240,8 +327,11 @@ func (t *TusHandler) doCleanup() {
 		if !info.ModTime().Before(stale) {
 			continue
 		}
-		os.Remove(filepath.Join(t.storedir, name))
-		os.Remove(filepath.Join(t.storedir, name+".info"))
+		// Windows refuses while the file is open; its upload is still running then
+		if err := os.Remove(filepath.Join(t.storedir, name)); err != nil && !os.IsNotExist(err) {
+			continue
+		}
+		removeStaged(filepath.Join(t.storedir, name))
 	}
 }
 

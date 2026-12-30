@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -119,6 +120,9 @@ func (f *FFmpeg) ProbeVideo(ctx context.Context, srcPath string) (*ProbeInfo, er
 			RFrameRate string `json:"r_frame_rate"`
 			BitRate    string `json:"bit_rate"`
 			Duration   string `json:"duration"`
+			SideData   []struct {
+				Rotation float64 `json:"rotation"`
+			} `json:"side_data_list"`
 		} `json:"streams"`
 		Format struct {
 			Duration string `json:"duration"`
@@ -149,6 +153,13 @@ func (f *FFmpeg) ProbeVideo(ctx context.Context, srcPath string) (*ProbeInfo, er
 			Framerate:  parseFraction(s.RFrameRate),
 			HasAudio:   hasAudio,
 			AudioCodec: audioCodec,
+		}
+		// ffmpeg turns the picture upright, so report the upright size
+		for _, sd := range s.SideData {
+			if math.Abs(math.Mod(sd.Rotation, 180)) == 90 {
+				info.Width, info.Height = info.Height, info.Width
+				break
+			}
 		}
 		if d, err := strconv.ParseFloat(s.Duration, 64); err == nil && d > 0 {
 			info.Duration = d
@@ -184,7 +195,7 @@ func parseFraction(s string) float64 {
 	return num / den
 }
 
-// Probe returns the duration of the input file in seconds.
+// Probe returns the duration of the input file in seconds. 0 if the container does not say.
 func (f *FFmpeg) Probe(ctx context.Context, srcPath string) (float64, error) {
 	if f.ffprobePath == "" {
 		return 0, fmt.Errorf("ffprobe not available")
@@ -206,6 +217,9 @@ func (f *FFmpeg) Probe(ctx context.Context, srcPath string) (float64, error) {
 		return 0, fmt.Errorf("ffprobe output exceeds limit")
 	}
 	s := strings.TrimSpace(out.String())
+	if s == "N/A" {
+		return 0, nil
+	}
 	d, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return 0, fmt.Errorf("parse duration %q: %w", s, err)

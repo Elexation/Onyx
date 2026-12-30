@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onDestroy } from "svelte";
+	import { flushSync, onDestroy } from "svelte";
 	import { getPreviewUrl } from "#lib/preview.js";
-	import * as pdfjsLib from "pdfjs-dist";
-	import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+	// Legacy build: the modern one needs newer browsers than the rest of the app
+	import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
+	import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 	import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
 	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
 	import MinusIcon from "@lucide/svelte/icons/minus";
@@ -21,12 +22,15 @@
 		name,
 		ondownload,
 		onclose,
+		onready,
 	}: {
 		path: string;
 		url?: string;
 		name?: string;
 		ondownload?: () => void;
 		onclose?: () => void;
+		// The toolbar with its own Close button is up
+		onready?: () => void;
 	} = $props();
 
 	let containerEl = $state<HTMLDivElement | null>(null);
@@ -65,6 +69,8 @@
 	let wasPanning = false;
 	const PAGE_BUFFER_SIZE = viewport.isMobile ? 5 : 10;
 	const PAGE_GAP = 12;
+	// Pages this close to the viewport are rendered, and must not be evicted
+	const RENDER_MARGIN = 400;
 	const DPR = Math.min(window.devicePixelRatio || 1, 2);
 
 	let pageOffsets = $derived.by(() => {
@@ -115,7 +121,9 @@
 		renderingPages.add(pageNum);
 		let task: pdfjsLib.RenderTask | undefined;
 		try {
-			const pageViewport = page.getViewport({ scale: renderScale });
+			// Pages differ in size, so each needs its own pixel cap
+			const area = baseWidths[pageNum - 1] * baseHeights[pageNum - 1];
+			const pageViewport = page.getViewport({ scale: Math.min(renderScale, Math.sqrt(MAX_CANVAS_PIXELS / area)) });
 			const backingWidth = Math.round(pageViewport.width);
 			const backingHeight = Math.round(pageViewport.height);
 
@@ -169,19 +177,19 @@
 		if (!containerEl) return;
 		const cr = containerEl.getBoundingClientRect();
 		while (pageRenderOrder.length > PAGE_BUFFER_SIZE) {
-			const idx = pageRenderOrder.findIndex((p) => !isPageVisible(p, cr));
+			const idx = pageRenderOrder.findIndex((p) => !isPageNear(p, cr));
 			if (idx === -1) break;
 			const [page] = pageRenderOrder.splice(idx, 1);
 			clearPage(page);
 		}
 	}
 
-	function isPageVisible(pageNum: number, cr?: DOMRect): boolean {
+	function isPageNear(pageNum: number, cr?: DOMRect): boolean {
 		const ref = pageRefs[pageNum - 1];
 		if (!ref || !containerEl) return false;
 		const r = ref.getBoundingClientRect();
 		const containerRect = cr ?? containerEl.getBoundingClientRect();
-		return r.bottom > containerRect.top && r.top < containerRect.bottom;
+		return r.bottom > containerRect.top - RENDER_MARGIN && r.top < containerRect.bottom + RENDER_MARGIN;
 	}
 
 	function setupObserver() {
@@ -197,7 +205,7 @@
 				}
 				scheduleUpdateCurrentPage();
 			},
-			{ root: containerEl, rootMargin: "400px 0px", threshold: 0 },
+			{ root: containerEl, rootMargin: `${RENDER_MARGIN}px 0px`, threshold: 0 },
 		);
 		for (const ref of pageRefs) {
 			if (ref) observer.observe(ref);
@@ -245,7 +253,7 @@
 	function handlePageInput(e: Event) {
 		const input = e.target as HTMLInputElement;
 		const val = Number(input.value);
-		if (val >= 1 && val <= totalPages) {
+		if (Number.isInteger(val) && val >= 1 && val <= totalPages) {
 			currentPage = val;
 			scrollToPage(val);
 		} else {
@@ -286,6 +294,29 @@
 		}
 	}
 
+	// applyZoom, keeping the point at (clientX, clientY) of its page in place. Defaults to the middle of the view.
+	function applyZoomAt(clientX?: number, clientY?: number) {
+		if (!containerEl || !innerEl) return applyZoom();
+		const view = containerEl.getBoundingClientRect();
+		const x = clientX ?? view.left + view.width / 2;
+		const y = clientY ?? view.top + view.height / 2;
+		const inner = y - innerEl.getBoundingClientRect().top;
+		const below = pageOffsets.findIndex((top) => top > inner);
+		const idx = clientY === undefined && pinnedPage !== null
+			? pinnedPage - 1
+			: Math.max(0, (below === -1 ? pageOffsets.length : below) - 1);
+		const ref = pageRefs[idx];
+		if (!ref) return applyZoom();
+		const before = ref.getBoundingClientRect();
+		const fx = (x - before.left) / before.width;
+		const fy = (y - before.top) / before.height;
+		applyZoom();
+		flushSync();
+		const after = ref.getBoundingClientRect();
+		containerEl.scrollLeft += after.left + fx * after.width - x;
+		containerEl.scrollTop += after.top + fy * after.height - y;
+	}
+
 	function zoom(direction: 1 | -1) {
 		fitToWidth = false;
 		const percent = Math.round((scale / baseScale) * 100);
@@ -295,7 +326,7 @@
 				? Math.ceil((percent + 1) / step) * step
 				: Math.floor((percent - 1) / step) * step;
 		scale = Math.max(baseScale * 0.5, Math.min(baseScale * 5, (baseScale * next) / 100));
-		applyZoom();
+		applyZoomAt();
 	}
 
 	function displayPercent(): number {
@@ -313,7 +344,7 @@
 		fitToWidth = false;
 		scale = Math.max(baseScale * 0.5, Math.min(baseScale * 5, (baseScale * clamped) / 100));
 		input.value = String(Math.round(displayPercent()));
-		applyZoom();
+		applyZoomAt();
 	}
 
 	let wheelAccum = 0;
@@ -339,17 +370,7 @@
 		scale = Math.max(baseScale * 0.5, Math.min(baseScale * 5, (baseScale * next) / 100));
 
 		if (scale === prevScale) return;
-		const ratio = scale / prevScale;
-
-		applyZoom();
-
-		if (containerEl) {
-			const rect = containerEl.getBoundingClientRect();
-			const dx = e.clientX - rect.left;
-			const dy = e.clientY - rect.top;
-			containerEl.scrollLeft = (containerEl.scrollLeft + dx) * ratio - dx;
-			containerEl.scrollTop = (containerEl.scrollTop + dy) * ratio - dy;
-		}
+		applyZoomAt(e.clientX, e.clientY);
 	}
 
 	function handleContainerClick() {
@@ -369,7 +390,7 @@
 		renderTasks.clear();
 		renderedPages.clear();
 		renderingPages.clear();
-		pageRenderOrder = [];
+		// pageRenderOrder stays: old canvases still hold memory and must stay evictable
 		applyScale();
 		requestAnimationFrame(() => {
 			if (observer) {
@@ -390,6 +411,7 @@
 		renderingPages.clear();
 		canvasRefs = [];
 		pageRefs = [];
+		pageRenderOrder = [];
 		docGen = ++docGenCounter;
 		baseHeights = [];
 		baseWidths = [];
@@ -400,6 +422,11 @@
 		const loadingTask = pdfjsLib.getDocument({
 			url: url ?? getPreviewUrl(path),
 			withCredentials: true,
+			// Without these, some scans and CJK text come out blank
+			wasmUrl: "/pdfjs/wasm/",
+			cMapUrl: "/pdfjs/cmaps/",
+			standardFontDataUrl: "/pdfjs/standard_fonts/",
+			iccUrl: "/pdfjs/iccs/",
 		});
 
 		loadingTask.promise
@@ -427,7 +454,9 @@
 				scale = viewport.isMobile ? computeFitScale() : baseScale;
 				renderScale = capRenderScale(baseScale * (viewport.isMobile ? 2 : 2 * DPR));
 				applyScale();
+				fitToWidth = viewport.isMobile;
 				loading = false;
+				onready?.();
 
 				requestAnimationFrame(() => {
 					if (cancelled) return;
@@ -502,6 +531,7 @@
 		let vy = 0;
 		let momentumRaf = 0;
 		let panning = false;
+		let pinchEndTimer: ReturnType<typeof setTimeout> | undefined;
 
 		function touchDist(a: Touch, b: Touch) {
 			return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -515,6 +545,7 @@
 		function onTouchStart(e: TouchEvent) {
 			stopMomentum();
 			if (e.touches.length === 2) {
+				clearTimeout(pinchEndTimer);
 				wasPinching = true;
 				panning = false;
 				pinchStartDist = touchDist(e.touches[0], e.touches[1]);
@@ -646,13 +677,16 @@
 							el.scrollTop += anchorY - lastPinchMidY;
 						}
 					});
+					// Only once all fingers are up, or a slow second finger would never commit the zoom
+					clearTimeout(pinchEndTimer);
+					pinchEndTimer = setTimeout(() => { wasPinching = false; }, 100);
 				}
-				setTimeout(() => { wasPinching = false; }, 100);
 			}
 		}
 		el.addEventListener("touchstart", onTouchStart, { passive: true });
 		el.addEventListener("touchmove", onTouchMove, { passive: false });
 		el.addEventListener("touchend", onTouchEnd, { passive: true });
+		el.addEventListener("touchcancel", onTouchEnd, { passive: true });
 		return () => {
 			stopMomentum();
 			if (innerEl) {
@@ -662,6 +696,9 @@
 			el.removeEventListener("touchstart", onTouchStart);
 			el.removeEventListener("touchmove", onTouchMove);
 			el.removeEventListener("touchend", onTouchEnd);
+			el.removeEventListener("touchcancel", onTouchEnd);
+			clearTimeout(pinchEndTimer);
+			wasPinching = false;
 		};
 	});
 </script>

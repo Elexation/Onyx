@@ -135,13 +135,14 @@ func (h *TrashHandler) PermanentDelete(w http.ResponseWriter, r *http.Request) {
 
 // EmptyTrash handles DELETE /api/trash
 func (h *TrashHandler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
-	if err := h.trash.EmptyTrash(); err != nil {
+	failed, err := h.trash.EmptyTrash()
+	if err != nil {
 		slog.Warn("trash empty failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to empty trash"})
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"status": "emptied"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "emptied", "failed": failed})
 }
 
 // Count handles GET /api/trash/count

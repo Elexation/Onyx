@@ -9,18 +9,19 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 )
 
 func Open(dbPath string) (*sql.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
 
 	dsn := buildDSN(dbPath)
 	slog.Info("opening database", "path", dbPath)
 
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := driver.Open(dsn, fts5.Register)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -34,6 +35,11 @@ func Open(dbPath string) (*sql.DB, error) {
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
+	}
+
+	// Holds the password hash; SQLite gives its side files the same mode
+	if err := os.Chmod(dbPath, 0600); err != nil {
+		slog.Warn("could not make the database private", "path", dbPath, "error", err)
 	}
 
 	if err := migrate(db); err != nil {
@@ -51,7 +57,6 @@ func buildDSN(dbPath string) string {
 		"journal_mode(WAL)",
 		"synchronous(normal)",
 		"temp_store(memory)",
-		"mmap_size(30000000000)",
 		"cache_size(-64000)",
 		"foreign_keys(ON)",
 	}

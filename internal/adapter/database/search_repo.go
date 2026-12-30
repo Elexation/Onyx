@@ -126,6 +126,13 @@ func (r *SearchRepo) DeleteStale(olderThan int64) (int64, error) {
 	return res.RowsAffected()
 }
 
+// KeepTree marks path and everything under it as seen, so DeleteStale spares what a scan could not read
+func (r *SearchRepo) KeepTree(path string) error {
+	lo, hi := childRange(path)
+	_, err := r.db.Exec("UPDATE files SET indexed_at = ? WHERE path = ? OR (path >= ? AND path < ?)", time.Now().Unix(), path, lo, hi)
+	return err
+}
+
 // UpdatePath bumps indexed_at so a concurrent scan's DeleteStale keeps the row.
 func (r *SearchRepo) UpdatePath(oldPath, newPath, newName string) error {
 	_, err := r.db.Exec("UPDATE files SET path = ?, name = ?, indexed_at = ? WHERE path = ?", newPath, newName, time.Now().Unix(), oldPath)
@@ -155,14 +162,14 @@ const maxFTSTokens = 16
 func buildFTSQuery(input string) string {
 	// "-" must become a space, not be stripped: the unicode61 tokenizer
 	// indexes "my-file" as "my","file", so the query must split the same way.
-	cleaned := strings.ReplaceAll(input, "-", " ")
+	cleaned := strings.NewReplacer("-", " ", "\x00", " ").Replace(input)
 
 	tokens := strings.Fields(cleaned)
 	out := make([]string, 0, min(len(tokens), maxFTSTokens))
 	seen := make(map[string]bool, len(tokens))
 	for _, t := range tokens {
 		// All-punctuation tokens tokenize to an empty phrase; skip them.
-		if !strings.ContainsFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		if !strings.ContainsFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
 			continue
 		}
 		if seen[t] {

@@ -201,7 +201,7 @@ func (h *StreamHandler) Segment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"variant out of range"}`, http.StatusBadRequest)
 		return
 	}
-	data, err := h.transcode.GetSegment(r.Context(), session.Hash(), variant, segNum, service.TranscodeClient{})
+	seg, err := h.transcode.GetSegment(r.Context(), session.Hash(), variant, segNum, service.TranscodeClient{})
 	if err != nil {
 		if errors.Is(err, service.ErrSegmentTimeout) {
 			http.Error(w, `{"error":"segment not ready"}`, http.StatusGatewayTimeout)
@@ -218,9 +218,11 @@ func (h *StreamHandler) Segment(w http.ResponseWriter, r *http.Request) {
 		writeTranscodeError(w, err)
 		return
 	}
+	defer seg.Close()
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Write(data)
+	// From disk, not memory: slow readers can hold many of these open
+	http.ServeContent(w, r, "", time.Time{}, seg)
 }
 
 // parseVariant extracts the {v} URL param and validates it as a

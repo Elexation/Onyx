@@ -1,7 +1,7 @@
 import type Uppy from "@uppy/core";
 import { toast } from "svelte-sonner";
 import { uploadState } from "#lib/stores/upload.svelte.js";
-import { getCsrfToken } from "#lib/api.ts";
+import { endSession, getCsrfToken, refreshCsrfToken, setCsrfToken } from "#lib/api.ts";
 
 let instance: Uppy | null = null;
 let emaFilterFn: ((newValue: number, oldValue: number, halfLife: number, dt: number) => number) | null = null;
@@ -153,6 +153,32 @@ const dirScopedUrlStorage = {
 	},
 };
 
+function isStaleCsrf(res: { getStatus(): number; getBody(): string }): boolean {
+	return res.getStatus() === 403 && res.getBody().includes("invalid csrf token");
+}
+
+// Check if session is really gone. A password change swaps the cookie, so one 401 is no proof.
+async function isSignedOut(): Promise<boolean> {
+	for (const wait of [0, 1000, 2000]) {
+		await new Promise((r) => setTimeout(r, wait));
+		try {
+			const res = await fetch("/api/auth/status", { credentials: "include" });
+			if (!res.ok) return false;
+			const status = (await res.json()) as { authenticated: boolean; csrfToken?: string };
+			if (status.authenticated) {
+				if (status.csrfToken) setCsrfToken(status.csrfToken);
+				return false;
+			}
+		} catch {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Shared by uploads that fail together
+let sessionCheck: Promise<boolean> | null = null;
+
 async function getUppy(): Promise<Uppy> {
 	if (instance) return instance;
 
@@ -177,9 +203,27 @@ async function getUppy(): Promise<Uppy> {
 		retryDelays: [0, 1000, 3000, 5000],
 		allowedMetaFields: true,
 		removeFingerprintOnSuccess: true,
-		headers: (): Record<string, string> => {
+		// Per request, not per file: the session can rotate while a file uploads
+		onBeforeRequest: (req) => {
 			const token = getCsrfToken();
-			return token ? { "X-CSRF-Token": token } : {};
+			if (token) req.setHeader("X-CSRF-Token", token);
+		},
+		onAfterResponse: async (_req, res) => {
+			if (isStaleCsrf(res)) {
+				await refreshCsrfToken();
+			} else if (res.getStatus() === 401 && uploadState.busy) {
+				sessionCheck ??= isSignedOut().finally(() => { sessionCheck = null; });
+				// The first upload to get here stops the rest
+				if (!(await sessionCheck) || !uploadState.busy) return;
+				cancelAll();
+				await endSession("You were signed out, so the upload stopped");
+			}
+		},
+		onShouldRetry: (err, attempt, _options, next) => {
+			const res = err.originalResponse;
+			// Still busy after a 401 means the session is alive
+			if (res && (isStaleCsrf(res) || (res.getStatus() === 401 && uploadState.busy))) return attempt === 0;
+			return next(err);
 		},
 	});
 
@@ -437,6 +481,7 @@ function addTracked(uppy: Uppy, batch: { desc: any; group?: string }[]) {
 				t.bytes -= f.size;
 			}
 		} else {
+			errBench.delete(f.id);
 			looseBucket.push({ id: f.id, name: f.name, size: f.size });
 		}
 	}

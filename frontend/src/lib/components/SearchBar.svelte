@@ -8,6 +8,7 @@
 
 	let {
 		autoFocusKey = 0,
+		// Search is over: Escape, or a result was picked
 		onescape,
 	}: {
 		autoFocusKey?: number;
@@ -16,6 +17,8 @@
 
 	let query = $state("");
 	let results = $state<SearchResult[]>([]);
+	// The text results are for, which trails what is typed
+	let resultsFor = "";
 	let total = $state(0);
 	let loading = $state(false);
 	let open = $state(false);
@@ -47,15 +50,17 @@
 				const res: SearchResponse = await search(q);
 				if (seq !== searchSeq) return;
 				results = res.results;
+				resultsFor = q;
 				total = res.total;
 				activeIndex = -1;
-				open = true;
+				// The user may have clicked away meanwhile
+				open = document.activeElement === inputEl;
 			} catch {
 				if (seq !== searchSeq) return;
 				results = [];
 				total = 0;
 				errored = true;
-				open = true;
+				open = document.activeElement === inputEl;
 			} finally {
 				if (seq === searchSeq) loading = false;
 			}
@@ -81,6 +86,7 @@
 		query = "";
 		results = [];
 		inputEl?.blur();
+		onescape?.();
 
 		if (result.isDir) {
 			goto(filesRoute(result.path));
@@ -112,6 +118,7 @@
 				break;
 			case "Enter":
 				e.preventDefault();
+				if (resultsFor !== query.trim()) break;
 				if (activeIndex >= 0) {
 					navigateTo(results[activeIndex]);
 				} else if (results.length > 0) {

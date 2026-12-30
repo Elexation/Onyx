@@ -43,7 +43,7 @@ func writeLinkFixture(t *testing.T, outside bool) (*LocalStorage, string) {
 
 func TestCopyKeepsFolderLinks(t *testing.T) {
 	ls, dir := writeLinkFixture(t, true)
-	if res := ls.Copy([]string{"/src", "/src/folder"}, "/dst"); !res[0].Success || !res[1].Success {
+	if res := ls.Copy(t.Context(), []string{"/src", "/src/folder"}, "/dst"); !res[0].Success || !res[1].Success {
 		t.Fatalf("copy: %+v", res)
 	}
 	for _, name := range []string{"src/folder", "src/sub/loop", "src/outside", "folder"} {
@@ -67,7 +67,7 @@ func TestCopyFailureLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The rename onto a file fails after the whole tree was copied
-	if err := ls.copyOne("src", "blocker"); err == nil {
+	if err := ls.copyOne(t.Context(), "src", "blocker"); err == nil {
 		t.Fatal("copy over a file succeeded")
 	}
 	left, err := filepath.Glob(filepath.Join(dir, ".onyx-tmp-*"))

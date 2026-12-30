@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,5 +55,33 @@ func TestMinThroughputKeepsFastReader(t *testing.T) {
 	n, _ := io.Copy(io.Discard, resp.Body)
 	if err := <-done; err != nil || n != total {
 		t.Fatalf("fast reader got %d of %d bytes, handler err %v", n, total, err)
+	}
+}
+
+type touchRecorder struct {
+	*httptest.ResponseRecorder
+	done, late atomic.Bool
+}
+
+func (t *touchRecorder) SetWriteDeadline(time.Time) error {
+	if t.done.Load() {
+		t.late.Store(true)
+	}
+	return nil
+}
+
+// HTTP/2 crashes the server if the connection is touched after the handler returns
+func TestMinThroughputStopsWithHandler(t *testing.T) {
+	h := MinThroughput(1<<20, time.Millisecond)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		time.Sleep(time.Millisecond)
+	}))
+	for range 300 {
+		w := &touchRecorder{ResponseRecorder: httptest.NewRecorder()}
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		w.done.Store(true)
+		time.Sleep(100 * time.Microsecond)
+		if w.late.Load() {
+			t.Fatal("deadline set after the handler returned")
+		}
 	}
 }

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { getDroppedFiles } from "@uppy/utils";
 	import { uploadState } from "#lib/stores/upload.svelte.js";
 	import { toast } from "svelte-sonner";
 	import UploadIcon from "@lucide/svelte/icons/upload";
@@ -18,10 +17,6 @@
 
 	let dragging = $state(false);
 	let dragCounter = 0;
-	// Above this file count, skip empty-folder detection: the extra full tree
-	// walk doubles an already-heavy enumeration, and huge folders rarely depend
-	// on preserving empty subdirectories.
-	const EMPTY_DIR_SCAN_LIMIT = 5000;
 
 	function isFileDrag(event: DragEvent) {
 		return (
@@ -51,41 +46,45 @@
 		}
 	}
 
-	// Read every entry under a directory; readEntries returns in batches and
-	// must be called until it yields an empty array.
-	function readAllEntries(reader: any): Promise<any[]> {
-		return new Promise((resolve) => {
-			const acc: any[] = [];
-			const next = () =>
-				reader.readEntries(
-					(batch: any[]) => {
-						if (batch.length) {
-							acc.push(...batch);
-							next();
-						} else {
-							resolve(acc);
-						}
-					},
-					() => resolve(acc),
-				);
-			next();
-		});
+	// readEntries returns in batches and must be called until it yields an empty array
+	async function readAllEntries(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+		const reader = dir.createReader();
+		const all: FileSystemEntry[] = [];
+		for (;;) {
+			const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+			if (batch.length === 0) return all;
+			all.push(...batch);
+		}
 	}
 
-	// Collect every directory path (relative to the drop root, no leading slash,
-	// matching Uppy's file.relativePath format) so we can recreate empty ones,
-	// which getDroppedFiles discards.
-	async function collectDirPaths(entries: any[]): Promise<string[]> {
-		const dirs: string[] = [];
-		const walk = async (entry: any, prefix: string) => {
-			if (!entry || !entry.isDirectory) return;
-			const full = prefix ? `${prefix}/${entry.name}` : entry.name;
-			dirs.push(full);
-			const children = await readAllEntries(entry.createReader());
-			for (const child of children) await walk(child, full);
-		};
-		for (const e of entries) await walk(e, "");
-		return dirs;
+	interface Dropped {
+		files: File[];
+		// Relative to the drop, no leading slash
+		dirs: string[];
+		unreadable: string[];
+	}
+
+	// Walk dropped entries. One unreadable file or folder is noted and skipped, never the end of its siblings.
+	async function readEntryTree(entry: FileSystemEntry, prefix: string, out: Dropped, fallback: File | null = null) {
+		const rel = prefix + entry.name;
+		try {
+			if (entry.isDirectory) {
+				const children = await readAllEntries(entry as FileSystemDirectoryEntry);
+				out.dirs.push(rel);
+				for (const child of children) {
+					await readEntryTree(child, `${rel}/`, out);
+				}
+			} else {
+				const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+				// Uppy and the files page read a file's place in the folder from here
+				(file as any).relativePath = prefix ? rel : null;
+				out.files.push(file);
+			}
+		} catch {
+			// Chromium can't open a dropped link through its entry, only through the item
+			if (fallback && entry.isFile) out.files.push(fallback);
+			else out.unreadable.push(rel);
+		}
 	}
 
 	function computeEmptyDirs(allDirs: string[], files: File[]): string[] {
@@ -115,49 +114,32 @@
 
 		const dropDir = currentDir || "/";
 		const dt = event.dataTransfer!;
-		// Kick off file enumeration first (it captures its own entries
-		// synchronously), then grab our own entry handles for empty-dir
-		// detection. Both reads must happen before any await, while the
-		// DataTransfer is still live. Empty-dir detection is best-effort.
-		const filesPromise = getDroppedFiles(dt);
-		let rootEntries: any[] = [];
-		try {
-			rootEntries = Array.from(dt.items, (i) => (i as any).webkitGetAsEntry?.()).filter(Boolean);
-		} catch {
-			rootEntries = [];
-		}
+		// Entries must be taken before any await, while the DataTransfer is still live
+		const items = Array.from(dt.items, (i) => ({ entry: i.webkitGetAsEntry(), file: i.getAsFile() }));
 
 		uploadState.scanning = true;
 		// Per-drop generation token: cancel (clear()) or a newer drop bumps
 		// scanGen, so a stale drop abandons its post-await work instead of racing
 		// the shared boolean (cancelled drop resurrecting, next drop discarded).
 		const gen = ++uploadState.scanGen;
-		let files: File[] = [];
-		let emptyDirs: string[] = [];
-		try {
-			files = await filesPromise;
+		const dropped: Dropped = { files: [], dirs: [], unreadable: [] };
+		for (const { entry, file } of items) {
+			if (entry) await readEntryTree(entry, "", dropped, file);
+			else if (file) dropped.files.push(file);
 			if (uploadState.scanGen !== gen) return;
-
-			if (files.length <= EMPTY_DIR_SCAN_LIMIT) {
-				try {
-					const allDirs = await collectDirPaths(rootEntries);
-					emptyDirs = computeEmptyDirs(allDirs, files);
-				} catch {
-					emptyDirs = [];
-				}
-			}
-			if (uploadState.scanGen !== gen) return;
-		} catch {
-			toast.error("Couldn't read the dropped items");
-			return;
-		} finally {
-			// Only the drop owning the latest generation clears the flag; a stale
-			// drop must not blank out a newer drop's scanning state.
-			if (uploadState.scanGen === gen) uploadState.scanning = false;
+		}
+		uploadState.scanning = false;
+		const { files, unreadable } = dropped;
+		const emptyDirs = computeEmptyDirs(dropped.dirs, files);
+		if (unreadable.length > 0) {
+			const names = unreadable.slice(0, 3).join(", ") + (unreadable.length > 3 ? ", …" : "");
+			toast.error(`${unreadable.length} dropped item${unreadable.length === 1 ? "" : "s"} couldn't be read and won't be uploaded`, {
+				description: names,
+				duration: Infinity,
+				closeButton: true,
+			});
 		}
 
-		// Outside the enumeration try: an upload failure here shouldn't surface
-		// as "couldn't read the dropped items".
 		if (files.length > 0 || emptyDirs.length > 0) {
 			try {
 				await onupload(files, emptyDirs, dropDir);

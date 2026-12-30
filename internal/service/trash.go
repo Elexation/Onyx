@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,7 @@ type TrashRepo interface {
 	GetByID(id string) (*domain.TrashItem, error)
 	List() ([]domain.TrashItem, error)
 	Delete(id string) error
+	DeleteRestored(item *domain.TrashItem, newPath string) error
 	DeleteAll() ([]domain.TrashItem, error)
 	Count() (int, error)
 	TotalSize() (int64, error)
@@ -43,6 +45,7 @@ type TrashService struct {
 	realDataDir string
 	trashDir    string
 	versions    *VersionService
+	indexer     *Indexer
 	shares      ShareCleaner
 	events      EventRecorder
 	lockPath    func(p string) (unlock func())
@@ -74,6 +77,10 @@ func NewTrashService(repo TrashRepo, settings *SettingsService, dataDir, trashDi
 // circular init dependency with VersionService (constructed after trash).
 func (s *TrashService) SetVersioning(v *VersionService) {
 	s.versions = v
+}
+
+func (s *TrashService) SetIndexer(idx *Indexer) {
+	s.indexer = idx
 }
 
 func (s *TrashService) SetEvents(r EventRecorder) {
@@ -122,25 +129,35 @@ func (s *TrashService) resolveDataSubpath(relPath string) (string, error) {
 }
 
 // verifyInsideDataDir resolves symlinks on absPath and returns the resolved
-// path if it lies within the data directory root. Requires absPath to exist.
+// path if it lies within the data directory root and crosses no junction.
+// Requires absPath to exist.
 func (s *TrashService) verifyInsideDataDir(absPath string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		return "", err
+	return storage.ResolveInside(s.realDataDir, absPath)
+}
+
+// lock takes the finalize lock for p. No-op if no locker is set.
+func (s *TrashService) lock(p string) (unlock func()) {
+	if s.lockPath == nil {
+		return func() {}
 	}
-	root := s.realDataDir + string(filepath.Separator)
-	if resolved != s.realDataDir && !strings.HasPrefix(resolved, root) {
-		return "", fmt.Errorf("path escapes data directory")
-	}
-	return resolved, nil
+	return s.lockPath(p)
 }
 
 func (s *TrashService) MoveToTrash(paths []string) []MoveToTrashResult {
 	results := make([]MoveToTrashResult, len(paths))
 	for i, p := range paths {
-		results[i] = s.moveOne(p)
+		results[i] = s.trashLocked(p)
 	}
 	return results
+}
+
+func (s *TrashService) trashLocked(p string) MoveToTrashResult {
+	defer s.lock(canonPath(p))()
+	item, res := s.moveOne(p)
+	if res.Success {
+		s.announceTrashed(item)
+	}
+	return res
 }
 
 type MoveToTrashResult struct {
@@ -167,33 +184,34 @@ type RestoreConflictMeta struct {
 	ModTime int64 `json:"modTime"`
 }
 
-func (s *TrashService) moveOne(filePath string) MoveToTrashResult {
+// moveOne moves filePath to trash and records it, leaving shares and events to announceTrashed. The caller holds
+// filePath's lock.
+func (s *TrashService) moveOne(filePath string) (*domain.TrashItem, MoveToTrashResult) {
+	fail := func(msg string) (*domain.TrashItem, MoveToTrashResult) {
+		return nil, MoveToTrashResult{Path: filePath, Error: msg}
+	}
 	srcAbs, err := s.resolveDataSubpath(filePath)
 	if err != nil {
-		return MoveToTrashResult{Path: filePath, Error: err.Error()}
+		return fail(err.Error())
 	}
 	// Contain the parent, not the target: a symlink is trashed as the link itself
 	resolvedParent, err := s.verifyInsideDataDir(filepath.Dir(srcAbs))
 	if err != nil {
-		return MoveToTrashResult{Path: filePath, Error: "invalid path"}
+		return fail("invalid path")
 	}
 	resolvedSrc := filepath.Join(resolvedParent, filepath.Base(srcAbs))
 	info, err := os.Lstat(resolvedSrc)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return MoveToTrashResult{Path: filePath, Error: "not found"}
+			return fail("not found")
 		}
 		slog.Warn("trash: stat failed", "path", filePath, "error", err)
-		return MoveToTrashResult{Path: filePath, Error: "cannot access file"}
+		return fail("cannot access file")
 	}
 
 	var size int64
 	if info.IsDir() {
-		size, err = dirSize(resolvedSrc)
-		if err != nil {
-			slog.Warn("trash: calculate size failed", "path", filePath, "error", err)
-			return MoveToTrashResult{Path: filePath, Error: "calculate size failed"}
-		}
+		size = dirSize(resolvedSrc)
 	} else {
 		size = info.Size()
 	}
@@ -201,30 +219,13 @@ func (s *TrashService) moveOne(filePath string) MoveToTrashResult {
 	id, err := generateID()
 	if err != nil {
 		slog.Warn("trash: generate id failed", "error", err)
-		return MoveToTrashResult{Path: filePath, Error: "move to trash failed"}
+		return fail("move to trash failed")
 	}
 
 	// Record the path that was actually moved, not the raw request string
 	originalPath := canonPath(filePath)
 	trashName := trashBlobName(id, path.Base(originalPath))
 	dstAbs := filepath.Join(s.trashDir, trashName)
-
-	if err := os.Rename(resolvedSrc, dstAbs); err != nil {
-		if !storage.IsCrossDevice(err) {
-			slog.Warn("trash: move failed", "path", filePath, "error", err)
-			return MoveToTrashResult{Path: filePath, Error: "move to trash failed"}
-		}
-		// Cross-device: copy then delete original
-		if err := copyItem(resolvedSrc, dstAbs); err != nil {
-			os.RemoveAll(dstAbs)
-			slog.Warn("trash: cross-device copy failed", "path", filePath, "error", err)
-			return MoveToTrashResult{Path: filePath, Error: "copy to trash failed"}
-		}
-		if err := os.RemoveAll(resolvedSrc); err != nil {
-			slog.Warn("trash: remove original failed", "path", filePath, "error", err)
-			return MoveToTrashResult{Path: filePath, Error: "remove original after copy failed"}
-		}
-	}
 
 	item := &domain.TrashItem{
 		ID:           id,
@@ -234,26 +235,138 @@ func (s *TrashService) moveOne(filePath string) MoveToTrashResult {
 		Size:         size,
 		IsDir:        info.IsDir(),
 	}
+	// Recorded before the move, or a crash in between hides the item from both places
 	if err := s.repo.Insert(item); err != nil {
-		// Move back on DB failure; after a cross-device copy this fails too, so log it
-		if rerr := os.Rename(dstAbs, resolvedSrc); rerr != nil {
-			slog.Error("trash: rollback failed, item left in trash dir without a record", "path", filePath, "blob", dstAbs, "error", rerr)
-		}
 		slog.Warn("trash: record insert failed", "path", filePath, "error", err)
-		return MoveToTrashResult{Path: filePath, Error: "record trash item failed"}
+		return fail("record trash item failed")
+	}
+	dropRecord := func() {
+		if err := s.repo.Delete(id); err != nil {
+			slog.Warn("trash: record of an item that never moved stayed", "id", id, "error", err)
+		}
 	}
 
-	// Cascade-clean any share pointing at the trashed path. Restore does NOT
-	// re-create shares; the user must re-share at the new location.
-	s.cascadeShareDelete(item.OriginalPath, info.IsDir())
+	copied := false
+	if err := os.Rename(resolvedSrc, dstAbs); err != nil {
+		// A copy is recorded once whole, since the original stays until then
+		dropRecord()
+		if !storage.IsCrossDevice(err) {
+			slog.Warn("trash: move failed", "path", filePath, "error", err)
+			if storage.IsInUse(err) {
+				return fail("file is in use, try again")
+			}
+			return fail("move to trash failed")
+		}
+		// Cross-device: copy, record, then delete original
+		if err := copyItem(resolvedSrc, dstAbs); err != nil {
+			os.RemoveAll(dstAbs)
+			slog.Warn("trash: cross-device copy failed", "path", filePath, "error", err)
+			return fail("copy to trash failed")
+		}
+		if err := s.repo.Insert(item); err != nil {
+			os.RemoveAll(dstAbs)
+			slog.Warn("trash: record insert failed", "path", filePath, "error", err)
+			return fail("record trash item failed")
+		}
+		copied = true
+	}
 
-	recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: "add", ID: id})
+	if copied {
+		if err := os.RemoveAll(resolvedSrc); err != nil {
+			slog.Warn("trash: remove original failed", "path", filePath, "blob", trashName, "error", err)
+			return nil, s.keepPartialTrash(item)
+		}
+	}
+	if s.versions != nil {
+		if err := s.versions.MarkTrashed(item.OriginalPath, item.IsDir, item.ID); err != nil {
+			slog.Warn("trash: mark versions failed", "path", filePath, "error", err)
+		}
+	}
+	return item, MoveToTrashResult{Path: filePath, Success: true}
+}
+
+// keepPartialTrash handles an original that could not be fully removed after its copy to trash. A folder may have
+// lost files by now, so its trash record stays; a file is still whole, so its copy goes.
+func (s *TrashService) keepPartialTrash(item *domain.TrashItem) MoveToTrashResult {
+	res := MoveToTrashResult{Path: item.OriginalPath, Error: "remove original after copy failed"}
+	if !item.IsDir {
+		if err := s.repo.Delete(item.ID); err == nil {
+			os.RemoveAll(filepath.Join(s.trashDir, item.TrashPath))
+			return res
+		}
+	}
+	recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: "add", ID: item.ID})
+	recordIf(s.events, "file.changed", FileChangedPayload{
+		Path:       item.OriginalPath,
+		ParentPath: parentOf(item.OriginalPath),
+		Kind:       "update",
+	})
+	res.Error = "copied to trash, but some of the original could not be removed"
+	return res
+}
+
+// announceTrashed drops the shares of a trashed item and tells open pages. Restore does NOT re-create shares; the
+// user must re-share at the new location.
+func (s *TrashService) announceTrashed(item *domain.TrashItem) {
+	s.cascadeShareDelete(item.OriginalPath, item.IsDir)
+
+	recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: "add", ID: item.ID})
 	recordIf(s.events, "file.changed", FileChangedPayload{
 		Path:       item.OriginalPath,
 		ParentPath: parentOf(item.OriginalPath),
 		Kind:       "delete",
 	})
-	return MoveToTrashResult{Path: filePath, Success: true}
+}
+
+// undoMove puts an item just moved by moveOne back at dstAbs. If that fails it stays a normal trash item.
+func (s *TrashService) undoMove(item *domain.TrashItem, dstAbs string) {
+	err := s.placeBlob(item, dstAbs)
+	if err == nil {
+		return
+	}
+	slog.Error("trash: could not put the replaced item back, it stays in trash", "path", item.OriginalPath, "id", item.ID, "error", err)
+	s.announceTrashed(item)
+}
+
+// placeBlob moves a trash item's content to dstAbs and drops its record. dstAbs must be free.
+func (s *TrashService) placeBlob(item *domain.TrashItem, dstAbs string) error {
+	rel, err := filepath.Rel(s.dataDir, dstAbs)
+	if err != nil {
+		return fmt.Errorf("compute relative path: %w", err)
+	}
+	srcAbs := filepath.Join(s.trashDir, item.TrashPath)
+	copied := false
+	if err := os.Rename(srcAbs, dstAbs); err != nil {
+		if !storage.IsCrossDevice(err) {
+			return fmt.Errorf("restore file: %w", err)
+		}
+		if err := copyIntoPlace(srcAbs, dstAbs); err != nil {
+			return fmt.Errorf("restore copy: %w", err)
+		}
+		copied = true
+	}
+
+	if err := s.repo.DeleteRestored(item, "/"+filepath.ToSlash(rel)); err != nil {
+		if copied {
+			if rerr := os.RemoveAll(dstAbs); rerr != nil {
+				slog.Error("trash: restore rollback failed, a copy stayed", "id", item.ID, "path", dstAbs, "error", rerr)
+			}
+		} else if rerr := os.Rename(dstAbs, srcAbs); rerr != nil {
+			slog.Error("trash: restore rollback failed, record points at a missing blob", "id", item.ID, "path", dstAbs, "error", rerr)
+		}
+		return fmt.Errorf("remove trash record: %w", err)
+	}
+
+	if copied {
+		if err := os.RemoveAll(srcAbs); err != nil {
+			slog.Warn("trash: restored, but the trash copy could not be removed", "blob", srcAbs, "error", err)
+		}
+	}
+	return nil
+}
+
+func validTrashPath(p string) bool {
+	return p != "" && p != "." && p != ".." && !strings.ContainsAny(p, "/\\")
 }
 
 // CheckRestoreConflicts returns the subset of trash items whose original
@@ -280,11 +393,7 @@ func (s *TrashService) CheckRestoreConflicts(ids []string) ([]RestoreConflict, e
 
 		var existingSize int64
 		if info.IsDir() {
-			sz, err := dirSize(dstAbs)
-			if err != nil {
-				return nil, fmt.Errorf("walk existing dir: %w", err)
-			}
-			existingSize = sz
+			existingSize = dirSize(dstAbs)
 		} else {
 			existingSize = info.Size()
 		}
@@ -341,11 +450,23 @@ func (s *TrashService) Restore(id, strategy string) (string, error) {
 	}
 
 	// Hold the finalize lock so an upload can't land between the check and the rename
-	if s.lockPath != nil {
-		defer s.lockPath(item.OriginalPath)()
+	defer s.lock(item.OriginalPath)()
+	// Another restore or a purge may have taken the item while waiting for the lock
+	if item, err = s.repo.GetByID(id); err != nil {
+		return "", fmt.Errorf("get trash item: %w", err)
+	}
+	if item == nil {
+		return "", fmt.Errorf("trash item %w", domain.ErrNotFound)
+	}
+	if !validTrashPath(item.TrashPath) {
+		return "", fmt.Errorf("invalid trash path in record: %q", item.ID)
+	}
+	if _, err := os.Lstat(filepath.Join(s.trashDir, item.TrashPath)); err != nil {
+		return "", fmt.Errorf("trashed content: %w", err)
 	}
 
 	finalPath := item.OriginalPath
+	var displaced *domain.TrashItem
 
 	// Lstat: a dangling symlink still occupies the name
 	if _, err := os.Lstat(dstAbs); err == nil {
@@ -353,8 +474,8 @@ func (s *TrashService) Restore(id, strategy string) (string, error) {
 		case "skip":
 			return "", nil
 		case "replace":
-			res := s.moveOne(item.OriginalPath)
-			if !res.Success {
+			var res MoveToTrashResult
+			if displaced, res = s.moveOne(item.OriginalPath); !res.Success {
 				return "", fmt.Errorf("displace existing for replace: %s", res.Error)
 			}
 		case "keepBoth":
@@ -368,51 +489,32 @@ func (s *TrashService) Restore(id, strategy string) (string, error) {
 				return "", fmt.Errorf("compute relative path: %w", err)
 			}
 			finalPath = "/" + filepath.ToSlash(rel)
-			// Lock the suffixed name too, then check it is still free
-			if s.lockPath != nil {
-				defer s.lockPath(finalPath)()
-			}
-			if _, err := os.Lstat(dstAbs); err == nil {
-				return "", fmt.Errorf("cannot restore: %s was just taken, try again", finalPath)
+			// Lock the suffixed name too, then check it is still free. The plain name may have just become free.
+			if finalPath != item.OriginalPath {
+				defer s.lock(finalPath)()
+				if _, err := os.Lstat(dstAbs); err == nil {
+					return "", fmt.Errorf("cannot restore: %s was just taken, try again", finalPath)
+				}
 			}
 		default:
 			return "", fmt.Errorf("cannot restore: a file or directory already exists at %s", item.OriginalPath)
 		}
 	}
 
-	// Ensure parent directory exists. The lexical check above guarantees
-	// parentDir is inside dataDir; the post-MkdirAll EvalSymlinks call is
-	// defense-in-depth against a symlink-in-ancestor escape.
-	parentDir := filepath.Dir(dstAbs)
-	if err := os.MkdirAll(parentDir, 0755); err != nil {
-		return "", fmt.Errorf("create parent directory: %w", err)
-	}
-	if _, err := s.verifyInsideDataDir(parentDir); err != nil {
-		return "", fmt.Errorf("restore destination escapes data directory")
-	}
-
-	if strings.ContainsAny(item.TrashPath, "/\\") || item.TrashPath == ".." || item.TrashPath == "." || item.TrashPath == "" {
-		return "", fmt.Errorf("invalid trash path in record: %q", item.ID)
-	}
-	srcAbs := filepath.Join(s.trashDir, item.TrashPath)
-	if err := os.Rename(srcAbs, dstAbs); err != nil {
-		if !storage.IsCrossDevice(err) {
-			return "", fmt.Errorf("restore file: %w", err)
+	if err := s.restoreTo(item, dstAbs); err != nil {
+		if displaced != nil {
+			s.undoMove(displaced, dstAbs)
 		}
-		if err := copyIntoPlace(srcAbs, dstAbs); err != nil {
-			return "", fmt.Errorf("restore copy: %w", err)
-		}
-		if err := os.RemoveAll(srcAbs); err != nil {
-			return "", fmt.Errorf("restore cleanup trash: %w", err)
-		}
+		return "", err
 	}
-
-	if err := s.repo.Delete(id); err != nil {
-		// Move back to trash on DB failure; after a cross-device copy this can fail too
-		if rerr := os.Rename(dstAbs, srcAbs); rerr != nil {
-			slog.Error("trash: restore rollback failed, record points at a missing blob", "id", id, "path", dstAbs, "error", rerr)
+	if displaced != nil {
+		s.announceTrashed(displaced)
+	}
+	if s.indexer != nil {
+		if displaced != nil {
+			s.indexer.NotifyDeleted([]string{displaced.OriginalPath})
 		}
-		return "", fmt.Errorf("remove trash record: %w", err)
+		s.indexer.NotifyAdded(finalPath)
 	}
 
 	recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: "restore", ID: id})
@@ -422,6 +524,18 @@ func (s *TrashService) Restore(id, strategy string) (string, error) {
 		Kind:       "create",
 	})
 	return finalPath, nil
+}
+
+// restoreTo creates dstAbs's parent folder, checks it stays inside the data dir, and places the item there
+func (s *TrashService) restoreTo(item *domain.TrashItem, dstAbs string) error {
+	parentDir := filepath.Dir(dstAbs)
+	if err := os.MkdirAll(parentDir, 0755); err != nil {
+		return fmt.Errorf("create parent directory: %w", err)
+	}
+	if _, err := s.verifyInsideDataDir(parentDir); err != nil {
+		return fmt.Errorf("restore destination escapes data directory")
+	}
+	return s.placeBlob(item, dstAbs)
 }
 
 // uniqueAbsPath returns absPath unchanged if it doesn't exist, otherwise
@@ -434,8 +548,7 @@ func (s *TrashService) uniqueAbsPath(absPath string) (string, error) {
 	}
 	dir := filepath.Dir(absPath)
 	base := filepath.Base(absPath)
-	ext := filepath.Ext(base)
-	name := base[:len(base)-len(ext)]
+	name, ext := storage.SplitName(base)
 
 	for i := 1; i <= 999; i++ {
 		candidate := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", name, i, ext))
@@ -451,6 +564,15 @@ func (s *TrashService) PermanentDelete(id string) error {
 }
 
 func (s *TrashService) permanentDeleteWithKind(id, kind string) error {
+	if err := s.purge(id); err != nil {
+		return err
+	}
+	recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: kind, ID: id})
+	return nil
+}
+
+// purge deletes an item's content, record and versions for good. ErrNotFound if a restore or another purge took it.
+func (s *TrashService) purge(id string) error {
 	item, err := s.repo.GetByID(id)
 	if err != nil {
 		return fmt.Errorf("get trash item: %w", err)
@@ -458,62 +580,60 @@ func (s *TrashService) permanentDeleteWithKind(id, kind string) error {
 	if item == nil {
 		return fmt.Errorf("trash item %w", domain.ErrNotFound)
 	}
+	// The lock Restore holds, so an item can't be restored halfway through its deletion
+	defer s.lock(item.OriginalPath)()
+	if item, err = s.repo.GetByID(id); err != nil {
+		return fmt.Errorf("get trash item: %w", err)
+	}
+	if item == nil {
+		return fmt.Errorf("trash item %w", domain.ErrNotFound)
+	}
 
-	if strings.ContainsAny(item.TrashPath, "/\\") || item.TrashPath == ".." || item.TrashPath == "." || item.TrashPath == "" {
+	if !validTrashPath(item.TrashPath) {
 		return fmt.Errorf("invalid trash path in record: %q", item.ID)
 	}
-	trashAbs := filepath.Join(s.trashDir, item.TrashPath)
-	if err := os.RemoveAll(trashAbs); err != nil {
+	blob := filepath.Join(s.trashDir, item.TrashPath)
+	if _, err := os.Lstat(blob); os.IsNotExist(err) {
+		// A crash cut a restore short and the content is live, so its versions must not go
+		if err := s.repo.DeleteRestored(item, item.OriginalPath); err != nil {
+			return fmt.Errorf("remove trash record: %w", err)
+		}
+		return nil
+	}
+	// On failure the record stays, so the item remains visible and purgeable
+	if err := os.RemoveAll(blob); err != nil {
 		return fmt.Errorf("delete from trash: %w", err)
 	}
-
+	// By trash id, never by path: a live file may own the path by now. Shares went at trash time.
+	if s.versions != nil {
+		if err := s.versions.DeleteTrashed(id); err != nil {
+			return fmt.Errorf("delete versions: %w", err)
+		}
+	}
 	if err := s.repo.Delete(id); err != nil {
 		return fmt.Errorf("remove trash record: %w", err)
 	}
-
-	// Drop versions from before the trashing (dir contents are left to retention); shares went at trash time
-	if s.versions != nil && !item.IsDir {
-		if err := s.versions.DeleteVersionsBefore(item.OriginalPath, item.DeletedAt); err != nil {
-			slog.Warn("trash permanent delete: cleanup versions", "path", item.OriginalPath, "error", err)
-		}
-	}
-
-	recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: kind, ID: id})
 	return nil
 }
 
-func (s *TrashService) EmptyTrash() error {
+// EmptyTrash purges every item. Returns how many could not be deleted.
+func (s *TrashService) EmptyTrash() (failed int, err error) {
 	items, err := s.repo.List()
 	if err != nil {
-		return fmt.Errorf("list trash items: %w", err)
+		return 0, fmt.Errorf("list trash items: %w", err)
 	}
 
 	for _, item := range items {
-		if strings.ContainsAny(item.TrashPath, "/\\") || item.TrashPath == ".." || item.TrashPath == "." || item.TrashPath == "" {
-			slog.Warn("empty trash: invalid trash path in record", "id", item.ID)
-			continue
-		}
-		trashAbs := filepath.Join(s.trashDir, item.TrashPath)
-		if err := os.RemoveAll(trashAbs); err != nil {
-			// Record stays so the blob remains visible and purgeable.
-			slog.Warn("empty trash: delete blob failed", "path", item.TrashPath, "error", err)
-			continue
-		}
-		if err := s.repo.Delete(item.ID); err != nil {
-			slog.Warn("empty trash: remove record failed", "id", item.ID, "error", err)
-		}
-		// Version scope and no share cascade: see permanentDeleteWithKind.
-		if s.versions != nil && !item.IsDir {
-			if err := s.versions.DeleteVersionsBefore(item.OriginalPath, item.DeletedAt); err != nil {
-				slog.Warn("empty trash: cleanup versions", "path", item.OriginalPath, "error", err)
-			}
+		if err := s.purge(item.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			slog.Warn("empty trash: delete failed", "id", item.ID, "path", item.OriginalPath, "error", err)
+			failed++
 		}
 	}
 
 	if len(items) > 0 {
 		recordIf(s.events, "trash.changed", TrashChangedPayload{Kind: "empty"})
 	}
-	return nil
+	return failed, nil
 }
 
 func (s *TrashService) List() ([]domain.TrashItem, error) {
@@ -612,7 +732,7 @@ func generateID() (string, error) {
 
 // copyIntoPlace copies src to a temp name then renames to dst, so a failure never touches dst
 func copyIntoPlace(src, dst string) error {
-	tmp := filepath.Join(filepath.Dir(dst), ".onyx-tmp-"+rand.Text())
+	tmp := filepath.Join(filepath.Dir(dst), storage.TempName())
 	err := copyItem(src, tmp)
 	if err == nil {
 		err = os.Rename(tmp, dst)
@@ -638,6 +758,9 @@ func copyItem(src, dst string) error {
 		return os.Symlink(target, dst)
 	case info.IsDir():
 		return copyDir(src, dst)
+	case info.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice) != 0:
+		// Opening a pipe waits for a writer forever
+		return fmt.Errorf("cannot copy %s: not a regular file", src)
 	case info.Mode()&os.ModeIrregular != 0:
 		// Junctions read as irregular, but so do cloud placeholder files
 		if _, err := os.Readlink(src); err == nil {
@@ -663,6 +786,10 @@ func copyFile(src, dst string) error {
 	if _, err := io.Copy(out, in); err != nil {
 		return err
 	}
+	// The original is deleted next, so the copy must be on disk
+	if err := out.Sync(); err != nil {
+		return err
+	}
 	return out.Close()
 }
 
@@ -682,16 +809,14 @@ func copyDir(src, dst string) error {
 	return nil
 }
 
-func dirSize(path string) (int64, error) {
+// dirSize adds up the files under path. Skips what it can't read.
+func dirSize(path string) int64 {
 	var total int64
-	err := filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
+	_ = filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
 			total += info.Size()
 		}
 		return nil
 	})
-	return total, err
+	return total
 }

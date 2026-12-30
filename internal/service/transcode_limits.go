@@ -21,7 +21,7 @@ func (ts *TranscodeService) dropIdleSessions() {
 	var idle []*TranscodeSession
 	for h, s := range ts.sessions {
 		if s.lastUsed.Before(cutoff) {
-			delete(ts.sessions, h)
+			ts.unregisterLocked(h)
 			idle = append(idle, s)
 		}
 	}
@@ -88,7 +88,13 @@ func (ts *TranscodeService) enforceCacheLimit() {
 			break
 		}
 		if v.session == nil {
-			if err := os.RemoveAll(filepath.Join(ts.cacheRoot, v.hash)); err != nil {
+			// Someone may have opened this video while earlier ones were being deleted
+			if !ts.claimOrphanDir(v.hash) {
+				continue
+			}
+			err := os.RemoveAll(filepath.Join(ts.cacheRoot, v.hash))
+			ts.releaseDir(v.hash)
+			if err != nil {
 				slog.Warn("transcode cache limit: remove failed", "hash", v.hash, "error", err)
 				continue
 			}
@@ -97,7 +103,7 @@ func (ts *TranscodeService) enforceCacheLimit() {
 			ts.mu.Lock()
 			still := ts.sessions[v.hash] == v.session && (v.session.public || (v.rank == rankAdminIdle && now.Sub(v.session.lastUsed) >= idleStopAfter))
 			if still {
-				delete(ts.sessions, v.hash)
+				ts.unregisterLocked(v.hash)
 			}
 			ts.mu.Unlock()
 			if !still {

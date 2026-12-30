@@ -117,3 +117,13 @@ func TestTrustedProxyFilterCustomList(t *testing.T) {
 		}
 	}
 }
+
+// Some proxies add their own header line instead of appending to the client's
+func TestClientIPUsesLastForwardedLine(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Add("X-Forwarded-For", "6.6.6.6")
+	r.Header.Add("X-Forwarded-For", "203.0.113.9")
+	if got := ClientIP(r, true); got != "203.0.113.9" {
+		t.Errorf("client ip %q, want the proxy's own entry", got)
+	}
+}

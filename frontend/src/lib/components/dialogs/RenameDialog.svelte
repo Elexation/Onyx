@@ -95,7 +95,12 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content class="sm:max-w-md">
+	<Dialog.Content
+		class="sm:max-w-md"
+		escapeKeydownBehavior={submitting ? "ignore" : "close"}
+		interactOutsideBehavior={submitting ? "ignore" : "close"}
+		showCloseButton={!submitting}
+	>
 		<Dialog.Header>
 			<Dialog.Title>Rename</Dialog.Title>
 		</Dialog.Header>
@@ -106,7 +111,7 @@
 			disabled={submitting}
 		/>
 		<Dialog.Footer>
-			<Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
+			<Button variant="outline" disabled={submitting} onclick={() => (open = false)}>Cancel</Button>
 			<Button onclick={submit} loading={submitting} disabled={!newName.trim()}>
 				{submitting ? "Renaming…" : "Rename"}
 			</Button>

@@ -38,10 +38,22 @@ export const shortcuts: Action<HTMLElement, ShortcutMap> = (node, map) => {
 		if (combo === "enter" && ownsEnter(node, e.target)) return;
 		e.preventDefault();
 		e.stopPropagation();
+		// A held key must not paste or delete again
+		if (e.repeat) return;
 		fn(e);
 	}
 
+	// After a navigation focus sits on the body, outside node
+	function bodyHandler(e: KeyboardEvent) {
+		if (e.target !== document.body) return;
+		if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+		// Marked text outside node is copied as text
+		if (/^ctrl\+[cx]$/.test(toCombo(e)) && getSelection()?.toString()) return;
+		handler(e);
+	}
+
 	node.addEventListener("keydown", handler);
+	window.addEventListener("keydown", bodyHandler);
 
 	return {
 		update(newMap: ShortcutMap) {
@@ -49,6 +61,7 @@ export const shortcuts: Action<HTMLElement, ShortcutMap> = (node, map) => {
 		},
 		destroy() {
 			node.removeEventListener("keydown", handler);
+			window.removeEventListener("keydown", bodyHandler);
 		},
 	};
 };

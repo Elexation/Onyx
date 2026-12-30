@@ -5,6 +5,7 @@ export interface CreateTokenRequest {
 	name: string;
 	scope: TokenScope;
 	expiresAt: number | null;
+	password: string;
 }
 
 export interface TokenListResponse {

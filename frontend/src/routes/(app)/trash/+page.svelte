@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from "svelte";
+	import { onDestroy, onMount } from "svelte";
 	import { toast } from "svelte-sonner";
 	import {
 		listTrash,
@@ -10,6 +10,8 @@
 		type RestoreStrategy,
 		type RestoreConflictItem,
 	} from "#lib/api/trash.js";
+	import { paced } from "#lib/api.ts";
+	import { inBatches } from "#lib/api/files.js";
 	import { getSettings } from "#lib/api/settings.js";
 	import { formatFileSize, formatDate, parseDurationHours } from "#lib/utils/format.js";
 	import { basename, dirname } from "#lib/utils.js";
@@ -30,8 +32,10 @@
 	import EmptyState from "#lib/components/EmptyState.svelte";
 	import PageHeader from "#lib/components/PageHeader.svelte";
 	import ListCard from "#lib/components/ListCard.svelte";
+	import VirtualList from "#lib/components/VirtualList.svelte";
 
-	let items = $state<TrashItem[]>([]);
+	// Raw: only ever reassigned, and it can be long
+	let items = $state.raw<TrashItem[]>([]);
 	let loading = $state(true);
 	let loadError = $state(false);
 	let emptyConfirmOpen = $state(false);
@@ -39,6 +43,8 @@
 	let bulkDeleteConfirmOpen = $state(false);
 	let deleteTarget = $state<TrashItem | null>(null);
 	let submitting = $state(false);
+	let listEl = $state<HTMLDivElement | null>(null);
+	const ROW_HEIGHT = 58;
 	let restoring = $state(false);
 
 	// Snapshot counts at dialog-open time so the title doesn't flicker when
@@ -138,10 +144,7 @@
 
 	async function load() {
 		try {
-			const [trashRes, settings] = await Promise.all([
-				listTrash(),
-				getSettings().catch(() => null),
-			]);
+			const trashRes = await listTrash();
 			items = trashRes.items;
 			trashCount.set(items.length);
 			loadError = false;
@@ -151,19 +154,34 @@
 				selected = new Set([...selected].filter((id) => live.has(id)));
 				if (lastSelected !== null && !live.has(lastSelected)) lastSelected = null;
 			}
-			if (settings) {
-				purgeAgeHours = parseDurationHours(settings.values["trash.purge_age"] ?? "720h");
-				trashEnabled.set(settings.values["trash.enabled"] === "true");
-			}
 		} catch {
-			loadError = true;
+			// A failed background refresh keeps the list that is showing
+			loadError = items.length === 0;
 			toast.error("Failed to load trash");
 		} finally {
 			loading = false;
 		}
 	}
 
-	onMount(() => { load(); });
+	async function loadPolicy() {
+		const settings = await getSettings().catch(() => null);
+		if (!settings) return;
+		purgeAgeHours = parseDurationHours(settings.values["trash.purge_age"] ?? "720h");
+		trashEnabled.set(settings.values["trash.enabled"] === "true");
+	}
+
+	onMount(() => {
+		loadPolicy();
+		load();
+	});
+
+	// Our own restore or delete sends an event per item; reload once when it is done
+	let reloadWanted = false;
+	$effect(() => {
+		if (restoring || submitting || !reloadWanted) return;
+		reloadWanted = false;
+		load();
+	});
 
 	// Coalesce trash.changed bursts (e.g. parallel bulk-delete emits N events
 	// in quick succession) into one trailing-edge listTrash() refetch.
@@ -171,11 +189,17 @@
 		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 		const debouncedLoad = () => {
 			if (debounceTimer) clearTimeout(debounceTimer);
-			debounceTimer = setTimeout(load, 250);
+			debounceTimer = setTimeout(() => {
+				if (restoring || submitting) reloadWanted = true;
+				else load();
+			}, 250);
 		};
 		const offTrash = changes.on("trash.changed", debouncedLoad);
-		const offSettings = changes.on("settings.changed", debouncedLoad);
-		const offBehind = changes.onBehind(load);
+		const offSettings = changes.on("settings.changed", loadPolicy);
+		const offBehind = changes.onBehind(() => {
+			loadPolicy();
+			debouncedLoad();
+		});
 		return () => {
 			if (debounceTimer) clearTimeout(debounceTimer);
 			offTrash();
@@ -190,7 +214,15 @@
 	let restoreConflictPairs = $state<ConflictPair[]>([]);
 	let restoreResolver: ((r: Record<string, RestoreStrategy>) => void) | null = null;
 
+	// The dialog can't show once the page is gone, so unanswered conflicts count as skipped
+	let destroyed = false;
+	onDestroy(() => {
+		destroyed = true;
+		restoreResolver?.({});
+	});
+
 	function awaitConflictResolution(pairs: ConflictPair[]) {
+		if (destroyed) return Promise.resolve<Record<string, RestoreStrategy>>({});
 		return new Promise<Record<string, RestoreStrategy>>((resolve) => {
 			restoreConflictPairs = pairs;
 			restoreResolver = resolve;
@@ -206,18 +238,6 @@
 	}
 
 	type RestoreTally = "plain" | "replaced" | "keptBoth" | "skipped" | "failed";
-
-	// trashRL allows a burst of 20, then 5/s; back off on 429 instead of failing the item
-	async function paced<T>(fn: () => Promise<T>): Promise<T> {
-		for (let attempt = 0; ; attempt++) {
-			try {
-				return await fn();
-			} catch (e) {
-				if ((e as { status?: number })?.status !== 429 || attempt >= 5) throw e;
-				await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-			}
-		}
-	}
 
 	// tryRestore wraps a single restore call with mid-batch 409 recovery.
 	// When two trash items target the same OriginalPath, the upfront
@@ -281,7 +301,7 @@
 
 		let conflicts: RestoreConflictItem[] = [];
 		try {
-			({ conflicts } = await checkRestoreConflicts(ids));
+			conflicts = await inBatches(ids, async (chunk) => (await paced(() => checkRestoreConflicts(chunk))).conflicts);
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : "Failed to check for conflicts");
 			return;
@@ -373,15 +393,16 @@
 	}
 
 	async function handlePermanentDelete() {
-		if (!deleteTarget) return;
+		const target = deleteTarget;
+		if (!target) return;
 		submitting = true;
 		try {
-			await permanentDeleteTrashItem(deleteTarget.id);
-			toast.success(`Permanently deleted "${basename(deleteTarget.originalPath)}"`);
-			items = items.filter((i) => i.id !== deleteTarget!.id);
-			selected.delete(deleteTarget!.id);
+			await permanentDeleteTrashItem(target.id);
+			toast.success(`Permanently deleted "${basename(target.originalPath)}"`);
+			items = items.filter((i) => i.id !== target.id);
+			selected.delete(target.id);
 			selected = new Set(selected);
-			if (lastSelected === deleteTarget!.id) lastSelected = null;
+			if (lastSelected === target.id) lastSelected = null;
 			trashCount.set(items.length);
 			deleteConfirmOpen = false;
 			deleteTarget = null;
@@ -422,10 +443,15 @@
 	async function handleEmptyTrash() {
 		submitting = true;
 		try {
-			await emptyTrash();
-			toast.success("Trash emptied");
-			items = [];
-			trashCount.set(0);
+			const { failed } = await emptyTrash();
+			if (failed > 0) {
+				await load();
+				toast.error(`${failed} item${failed !== 1 ? "s" : ""} couldn't be deleted and stayed in trash`);
+			} else {
+				toast.success("Trash emptied");
+				items = [];
+				trashCount.set(0);
+			}
 			clearSelection();
 			emptyConfirmOpen = false;
 		} catch (e) {
@@ -452,7 +478,7 @@
 <svelte:window onkeydown={handlePageKeydown} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="flex min-h-full flex-col gap-4 p-4" onclick={clearSelection}>
+<div class="flex h-full flex-col gap-4 p-4" onclick={clearSelection}>
 	<!-- Header (always visible) -->
 	<PageHeader
 		icon={Trash2Icon}
@@ -540,6 +566,7 @@
 		/>
 	{:else}
 		<!-- List -->
+		<div bind:this={listEl} class="relative min-h-0 flex-1 overflow-auto">
 		<ListCard class="flex-col" gridCols="md:grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_72px]">
 			{#snippet header()}
 				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -552,8 +579,9 @@
 				</div>
 			{/snippet}
 			{#snippet children()}
-			<div class="flex flex-col">
-				{#each items as item (item.id)}
+			<VirtualList {items} getKey={(i) => items[i].id} estimateSize={() => ROW_HEIGHT} externalScrollEl={listEl}>
+				{#snippet row({ item: entry, style })}
+					{@const item = entry as TrashItem}
 					{@const isSelected = selected.has(item.id)}
 					{@const parent = dirname(item.originalPath)}
 					<ContextMenu.Root>
@@ -561,6 +589,7 @@
 							{#snippet child({ props })}
 								<div
 									{...props}
+									{style}
 									class="grid cursor-pointer items-center border-b border-border transition-colors select-none last:border-b-0 grid-cols-[1fr_auto] md:grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_72px] md:gap-3 px-[14px] py-2.5 md:py-2
 										{isSelected ? 'bg-accent-brand-dim' : ''}"
 									onclick={(e) => handleItemClick(e, item)}
@@ -632,16 +661,17 @@
 							</ContextMenu.Item>
 						</ContextMenu.Content>
 					</ContextMenu.Root>
-				{/each}
-			</div>
+				{/snippet}
+			</VirtualList>
 			{/snippet}
 		</ListCard>
+		</div>
 	{/if}
 </div>
 
 <!-- Empty Trash Confirmation -->
 <AlertDialog.Root bind:open={emptyConfirmOpen}>
-	<AlertDialog.Content>
+	<AlertDialog.Content escapeKeydownBehavior={submitting ? "ignore" : "close"}>
 		<AlertDialog.Header>
 			<AlertDialog.Title>Empty trash?</AlertDialog.Title>
 			<AlertDialog.Description>
@@ -659,7 +689,7 @@
 
 <!-- Single Item Delete Confirmation -->
 <AlertDialog.Root bind:open={deleteConfirmOpen}>
-	<AlertDialog.Content>
+	<AlertDialog.Content escapeKeydownBehavior={submitting ? "ignore" : "close"}>
 		<AlertDialog.Header>
 			<AlertDialog.Title>Permanently delete "{deleteTarget ? basename(deleteTarget.originalPath) : ''}"?</AlertDialog.Title>
 			<AlertDialog.Description>This action cannot be undone.</AlertDialog.Description>
@@ -675,7 +705,7 @@
 
 <!-- Bulk Delete Confirmation -->
 <AlertDialog.Root bind:open={bulkDeleteConfirmOpen}>
-	<AlertDialog.Content>
+	<AlertDialog.Content escapeKeydownBehavior={submitting ? "ignore" : "close"}>
 		<AlertDialog.Header>
 			<AlertDialog.Title>Permanently delete {bulkDeleteConfirmCount} {bulkDeleteConfirmCount === 1 ? "item" : "items"}?</AlertDialog.Title>
 			<AlertDialog.Description>This action cannot be undone.</AlertDialog.Description>

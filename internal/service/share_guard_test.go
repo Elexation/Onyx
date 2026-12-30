@@ -41,6 +41,9 @@ func TestShareGuardLimitsPerToken(t *testing.T) {
 	if _, err := g.begin("onyx_real", ""); err != nil {
 		t.Fatalf("after an idle hour: %v", err)
 	}
+	if _, err := g.begin("onyx_real", ""); err != nil {
+		t.Fatalf("second attempt after an idle hour, so the count was kept: %v", err)
+	}
 }
 
 // A recipient who knows the password must not reset a guesser's count

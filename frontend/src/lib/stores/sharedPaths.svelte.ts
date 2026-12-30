@@ -47,3 +47,6 @@ changes.on("share.changed", () => {
 		sharedPaths.refresh();
 	}, 250);
 });
+changes.onBehind(() => {
+	sharedPaths.refresh();
+});

@@ -60,8 +60,8 @@
 	</div>
 	<div class="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
 		<span class="truncate" title={hostname}>{hostname}</span>
-		<span class="shrink-0 {errored ? 'text-destructive' : 'text-accent-brand'}">
-			● {errored ? "unreachable" : "healthy"}
+		<span class="shrink-0 {errored ? 'text-destructive' : used === null ? '' : 'text-accent-brand'}">
+			● {errored ? "unreachable" : used === null ? "checking" : "healthy"}
 		</span>
 	</div>
 </div>

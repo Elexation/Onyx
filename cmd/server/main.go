@@ -7,10 +7,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Elexation/onyx/internal/adapter/database"
@@ -134,6 +136,8 @@ func main() {
 	indexer.SetEvents(eventStore)
 	searchService := service.NewSearchService(searchRepo)
 	fileService.SetIndexer(indexer)
+	trashService.SetIndexer(indexer)
+	versionService.SetIndexer(indexer)
 	indexer.Start(5 * time.Minute)
 
 	shareRepo := database.NewShareRepo(db)
@@ -210,8 +214,8 @@ func main() {
 	defer transcodeService.Shutdown()
 	transcodeService.SetCacheLimit(transcodeCacheLimit)
 
-	trustedProxy := os.Getenv("ONYX_TRUSTED_PROXY") == "true"
-	requireHTTPS := os.Getenv("ONYX_REQUIRE_HTTPS") == "true"
+	trustedProxy := envBool("ONYX_TRUSTED_PROXY")
+	requireHTTPS := envBool("ONYX_REQUIRE_HTTPS")
 	trustedNets := middleware.DefaultTrustedProxies
 	if v := os.Getenv("ONYX_TRUSTED_PROXIES"); v != "" {
 		if !trustedProxy {
@@ -257,12 +261,17 @@ func main() {
 		}
 	}
 
-	httpsRedirect := os.Getenv("ONYX_HTTPS_REDIRECT") == "true"
+	httpsRedirect := envBool("ONYX_HTTPS_REDIRECT")
 	httpsRedirectPort := env("ONYX_HTTPS_REDIRECT_PORT", "80")
+	// Behind a Docker port mapping, visitors reach a different port than the one Onyx listens on
+	publicPort := env("ONYX_PUBLIC_PORT", port)
 	if httpsRedirect {
 		if !tlsEnabled {
 			slog.Warn("ONYX_HTTPS_REDIRECT=true has no effect without HTTPS enabled (ONYX_HTTPS=true), skipping")
 			httpsRedirect = false
+		} else if n, err := strconv.Atoi(publicPort); err != nil || n < 1 || n > 65535 {
+			slog.Error("ONYX_PUBLIC_PORT must be a port number", "value", publicPort)
+			os.Exit(1)
 		} else if err := validateRedirectPort(httpsRedirectPort, port); err != nil {
 			slog.Error("invalid ONYX_HTTPS_REDIRECT_PORT", "value", httpsRedirectPort, "error", err)
 			os.Exit(1)
@@ -281,6 +290,11 @@ func main() {
 		slog.Info("trusting forwarded headers only from these proxy addresses", "proxies", trustedNets)
 	}
 
+	stopping, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	drain := &drainer{stopping: stopping}
+	handler = drain.wrap(handler)
+
 	slog.Info("starting server", "port", port, "tls", tlsEnabled, "domain", canonicalDomain, "envOverrides", envOverrides)
 	srv := &http.Server{
 		Addr:              ":" + port,
@@ -291,9 +305,10 @@ func main() {
 	}
 
 	if httpsRedirect {
-		go startHTTPRedirectListener(httpsRedirectPort, port, canonicalDomain, trustedProxy)
+		go startHTTPRedirectListener(httpsRedirectPort, publicPort, canonicalDomain, trustedProxy)
 	}
 
+	serve := srv.ListenAndServe
 	if tlsEnabled {
 		if !manualCert {
 			if err := ensureSelfSignedCert(certFile, keyFile); err != nil {
@@ -312,15 +327,19 @@ func main() {
 			slog.Error("listen failed", "error", err)
 			os.Exit(1)
 		}
-		if err := srv.Serve(newTLSRedirectListener(ln, tlsCfg, port, canonicalDomain, trustedProxy)); err != nil {
-			slog.Error("server failed", "error", err)
-			os.Exit(1)
+		serve = func() error {
+			return srv.Serve(newTLSRedirectListener(ln, tlsCfg, port, canonicalDomain, trustedProxy))
 		}
-	} else {
-		if err := srv.ListenAndServe(); err != nil {
-			slog.Error("server failed", "error", err)
-			os.Exit(1)
-		}
+	}
+
+	served := make(chan error, 1)
+	go func() { served <- serve() }()
+	select {
+	case err := <-served:
+		slog.Error("server failed", "error", err)
+		os.Exit(1)
+	case <-stopping.Done():
+		drain.shutdown(srv)
 	}
 }
 
@@ -329,6 +348,20 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envBool reads an on/off variable. False if unset; exits on anything unclear, since a typo here can turn off security.
+func envBool(key string) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		slog.Error(key+" must be true or false", "value", v)
+		os.Exit(1)
+	}
+	return b
 }
 
 // resolveListenPort resolves the HTTP listen port via env -> DB -> default,

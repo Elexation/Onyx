@@ -113,8 +113,9 @@ func validateSetting(key, value string) error {
 		if err != nil {
 			return fmt.Errorf("invalid duration format")
 		}
-		if d < 0 {
-			return fmt.Errorf("must be 0 or positive")
+		// A mistyped unit would purge nearly everything
+		if d != 0 && d < time.Hour {
+			return fmt.Errorf("must be 0 or at least 1 hour")
 		}
 		if d > 8760*time.Hour {
 			return fmt.Errorf("cannot exceed 8760 hours")

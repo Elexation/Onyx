@@ -57,7 +57,12 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content class="sm:max-w-md">
+	<Dialog.Content
+		class="sm:max-w-md"
+		escapeKeydownBehavior={submitting ? "ignore" : "close"}
+		interactOutsideBehavior={submitting ? "ignore" : "close"}
+		showCloseButton={!submitting}
+	>
 		<Dialog.Header>
 			<Dialog.Title>New Folder</Dialog.Title>
 		</Dialog.Header>
@@ -69,7 +74,7 @@
 			placeholder="Folder name"
 		/>
 		<Dialog.Footer>
-			<Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
+			<Button variant="outline" disabled={submitting} onclick={() => (open = false)}>Cancel</Button>
 			<Button onclick={submit} loading={submitting} disabled={!folderName.trim()}>
 				{submitting ? "Creating…" : "Create"}
 			</Button>

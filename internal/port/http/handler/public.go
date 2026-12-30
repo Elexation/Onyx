@@ -187,7 +187,10 @@ func (h *PublicHandler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	h.shares.RecordAccess(link.ID)
+	// A resumed or split download sends many ranges; count the one that starts it
+	if rng := r.Header.Get("Range"); rng == "" || strings.HasPrefix(rng, "bytes=0-") {
+		h.shares.RecordAccess(link.ID)
+	}
 
 	name := path.Base(filePath)
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -261,8 +264,6 @@ func (h *PublicHandler) Raw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-
-	h.shares.RecordAccess(link.ID)
 
 	name := path.Base(filePath)
 
@@ -513,7 +514,7 @@ func (h *PublicHandler) StreamSegment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"variant out of range"}`, http.StatusBadRequest)
 		return
 	}
-	data, err := h.transcode.GetSegment(r.Context(), session.Hash(), variant, segNum, h.transcodeClient(r))
+	seg, err := h.transcode.GetSegment(r.Context(), session.Hash(), variant, segNum, h.transcodeClient(r))
 	if err != nil {
 		if errors.Is(err, service.ErrSegmentTimeout) {
 			http.Error(w, `{"error":"segment not ready"}`, http.StatusGatewayTimeout)
@@ -530,9 +531,11 @@ func (h *PublicHandler) StreamSegment(w http.ResponseWriter, r *http.Request) {
 		writeTranscodeError(w, err)
 		return
 	}
+	defer seg.Close()
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Write(data)
+	// From disk, not memory: slow readers can hold many of these open
+	http.ServeContent(w, r, "", time.Time{}, seg)
 }
 
 func (h *PublicHandler) writeShareInfo(w http.ResponseWriter, link *domain.ShareLink) {
@@ -555,6 +558,8 @@ func (h *PublicHandler) writeShareInfo(w http.ResponseWriter, link *domain.Share
 		visible := items[:0]
 		for _, item := range items {
 			item.Path = "/" + strings.TrimPrefix(item.Path, shareBase)
+			// These count hidden files and links the share leaves out
+			item.ItemCount, item.HasSubDirs = 0, false
 			if _, ok := h.shareTarget(link, item.Path); ok {
 				visible = append(visible, item)
 			}

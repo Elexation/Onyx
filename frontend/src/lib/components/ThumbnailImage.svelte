@@ -22,6 +22,7 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
 	import type { Snippet } from "svelte";
+	import { changes } from "#lib/changes.ts";
 	import { encodeFilePath } from "#lib/utils.ts";
 
 	let {
@@ -38,7 +39,8 @@
 		children: Snippet;
 	} = $props();
 
-	type State = "idle" | "loading" | "loaded" | "failed";
+	// waiting: the server is still making it, and will send thumb.ready
+	type State = "idle" | "loading" | "waiting" | "loaded" | "failed";
 	let loadState: State = $state("idle");
 	let url: string | null = $state(null);
 	let el: HTMLDivElement | null = $state(null);
@@ -107,40 +109,59 @@
 	}
 
 	async function load() {
+		// Props can change while this runs, and the picture must not land on another file
+		const myKey = key;
+		const stale = () => destroyed || key !== myKey;
+		const thumbUrl = `/api/thumbs${encodeFilePath(path)}?size=${size}${modTime ? `&v=${modTime}` : ""}`;
 		loadState = "loading";
 		let pending = 0;
 		let throttled = 0;
-		while (!destroyed) {
+		while (!stale()) {
+			let res: Response;
+			let blob: Blob | null = null;
 			try {
-				const thumbUrl = `/api/thumbs${encodeFilePath(path)}?size=${size}${modTime ? `&v=${modTime}` : ""}`;
-				const res = await fetch(thumbUrl, { credentials: "same-origin" });
-				if (res.status === 200) {
-					const blob = await res.blob();
-					const objectUrl = URL.createObjectURL(blob);
-					clearOwnedUrl();
-					ownedUrl = objectUrl;
-					url = objectUrl;
-					loadState = "loaded";
-					cacheSet(key, { state: "loaded", blob });
-					return;
-				}
-				if (res.status === 202 && ++pending < MAX_PENDING_POLLS) {
-					await new Promise((r) => setTimeout(r, 2000));
-					continue;
-				}
-				// Rate limited is not broken: retry instead of caching a failure for the session
-				if (res.status === 429 && ++throttled <= MAX_THROTTLED_RETRIES) {
-					await new Promise((r) => setTimeout(r, throttleDelay(res)));
-					continue;
-				}
-				fail();
-				return;
+				res = await fetch(thumbUrl, { credentials: "same-origin" });
+				if (res.status === 200) blob = await res.blob();
 			} catch {
-				fail();
+				if (!stale()) loadState = "waiting";
 				return;
 			}
+			if (stale()) return;
+			if (blob) {
+				clearOwnedUrl();
+				ownedUrl = URL.createObjectURL(blob);
+				url = ownedUrl;
+				loadState = "loaded";
+				cacheSet(myKey, { state: "loaded", blob });
+				return;
+			}
+			if (res.status === 202 && ++pending < MAX_PENDING_POLLS) {
+				await new Promise((r) => setTimeout(r, 2000));
+				continue;
+			}
+			// Rate limited is not broken: retry instead of caching a failure for the session
+			if (res.status === 429 && ++throttled <= MAX_THROTTLED_RETRIES) {
+				await new Promise((r) => setTimeout(r, throttleDelay(res)));
+				continue;
+			}
+			// Only 415 says this file will never have one
+			if (res.status === 415) fail();
+			else loadState = "waiting";
+			return;
 		}
 	}
+
+	$effect(() => {
+		if (loadState !== "waiting") return;
+		const offReady = changes.on("thumb.ready", (p) => {
+			if (p.path === path) load();
+		});
+		const offBehind = changes.onBehind(load);
+		return () => {
+			offReady();
+			offBehind();
+		};
+	});
 
 	function fail() {
 		clearOwnedUrl();

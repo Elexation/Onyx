@@ -5,6 +5,7 @@
 	import { sharesEnabled } from "#lib/stores/sharesEnabled.svelte.js";
 	import { versioningEnabled } from "#lib/stores/versioningEnabled.svelte.js";
 	import { getDownloadUrl } from "#lib/api/files.js";
+	import { downloadZip, startDownload } from "#lib/download.ts";
 	import EyeIcon from "@lucide/svelte/icons/eye";
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import CopyIcon from "@lucide/svelte/icons/copy";
@@ -56,15 +57,12 @@
 		clipboard.cut(paths);
 	}
 
+	const multi = $derived(!!item && selection.has(item.path) && selection.count > 1);
+
 	function handleDownload() {
-		if (!item || item.isDir) return;
-		const a = document.createElement("a");
-		a.href = getDownloadUrl(item.path);
-		a.download = item.name;
-		a.target = "_blank";
-		document.body.appendChild(a);
-		a.click();
-		document.body.removeChild(a);
+		if (!item) return;
+		if (multi || item.isDir) downloadZip(multi ? [...selection.items] : [item.path]);
+		else startDownload(getDownloadUrl(item.path), item.name);
 	}
 </script>
 
@@ -127,18 +125,16 @@
 					Share
 				</DropdownMenu.Item>
 			{/if}
-			{#if !item.isDir}
-				<DropdownMenu.Separator />
-				<DropdownMenu.Item onclick={handleDownload}>
-					<DownloadIcon />
-					Download
+			<DropdownMenu.Separator />
+			<DropdownMenu.Item onclick={handleDownload}>
+				<DownloadIcon />
+				Download
+			</DropdownMenu.Item>
+			{#if !item.isDir && !multi && versioningEnabled.enabled}
+				<DropdownMenu.Item onclick={onversions}>
+					<HistoryIcon />
+					Version history
 				</DropdownMenu.Item>
-				{#if versioningEnabled.enabled}
-					<DropdownMenu.Item onclick={onversions}>
-						<HistoryIcon />
-						Version history
-					</DropdownMenu.Item>
-				{/if}
 			{/if}
 			<DropdownMenu.Separator />
 			<DropdownMenu.Item variant="destructive" onclick={ondelete}>

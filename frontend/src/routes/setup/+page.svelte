@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { checkStatus } from "#lib/auth.svelte.js";
 	import { request } from "#lib/api.js";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import * as Card from "#lib/components/ui/card/index.js";
@@ -33,6 +34,8 @@
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Setup failed";
 			loading = false;
+			// Setup may be done already, in another tab or by a lost reply; then the layout moves on to sign-in
+			checkStatus().catch(() => {});
 		}
 	}
 </script>

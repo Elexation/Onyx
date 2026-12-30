@@ -16,13 +16,14 @@ import (
 
 type AuthHandler struct {
 	auth         *service.AuthService
+	tokens       *service.TokenService
 	rl           *middleware.RateLimiter
 	trustedProxy bool
 	requireHTTPS bool
 }
 
-func NewAuthHandler(auth *service.AuthService, rl *middleware.RateLimiter, trustedProxy, requireHTTPS bool) *AuthHandler {
-	return &AuthHandler{auth: auth, rl: rl, trustedProxy: trustedProxy, requireHTTPS: requireHTTPS}
+func NewAuthHandler(auth *service.AuthService, tokens *service.TokenService, rl *middleware.RateLimiter, trustedProxy, requireHTTPS bool) *AuthHandler {
+	return &AuthHandler{auth: auth, tokens: tokens, rl: rl, trustedProxy: trustedProxy, requireHTTPS: requireHTTPS}
 }
 
 func (h *AuthHandler) clientIP(r *http.Request) string {
@@ -184,6 +185,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
+		RevokeTokens    bool   `json:"revokeTokens"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
@@ -224,10 +226,20 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	h.setSessionCookie(w, r, newSession)
 	// The old device cookie was signed with the old password, so re-issue for this browser
 	h.issueDeviceCookie(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status":    "ok",
 		"csrfToken": newSession.CSRFToken,
-	})
+	}
+	if body.RevokeTokens {
+		n, err := h.tokens.DeleteAll()
+		if err != nil {
+			slog.Warn("revoke tokens on password change failed", "error", err)
+		} else {
+			slog.Info("security_event", "event", "tokens_revoked", "count", n)
+		}
+		resp["tokensRevoked"] = err == nil
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {

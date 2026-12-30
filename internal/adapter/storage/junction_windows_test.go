@@ -31,7 +31,7 @@ func TestCopyKeepsJunctions(t *testing.T) {
 	}
 	t.Cleanup(func() { ls.Close() })
 
-	if res := ls.Copy([]string{"/src"}, "/dst"); !res[0].Success {
+	if res := ls.Copy(t.Context(), []string{"/src"}, "/dst"); !res[0].Success {
 		t.Fatalf("copy: %+v", res[0])
 	}
 	want, err := os.Readlink(filepath.Join(dir, "src", "j"))

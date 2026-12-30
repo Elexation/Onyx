@@ -124,7 +124,7 @@
 						</div>
 						<p class="mt-1.5 text-meta text-muted-foreground">
 							Browse files, download, search, view thumbnails, stream video, list shares, trash, and
-							versions. GET and HEAD requests only.
+							versions. GET requests only.
 						</p>
 					</div>
 					<div class="rounded-xl border border-border bg-card p-4">
@@ -169,9 +169,11 @@
 			<section id="errors" class="scroll-mt-6 mb-10" class:hidden={docsDrawer.filterQuery.trim() && !docsDrawer.matchedIds.has("errors")}>
 				<h2 class="text-lg font-bold tracking-[-0.01em]">Errors & Conventions</h2>
 				<p class="mt-2 text-sm leading-relaxed text-foreground-dim">
-					Errors return a JSON object with a single
+					Errors return a JSON object with an
 					<code class="rounded bg-muted px-1.5 py-0.5 font-mono text-meta">error</code> field
-					(tus responses under <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-meta">/api/upload/</code> are plain text):
+					(tus responses under <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-meta">/api/upload/</code> from the upload protocol itself are plain
+					text, and a failed thumbnail has no body). Some add a
+					<code class="rounded bg-muted px-1.5 py-0.5 font-mono text-meta">code</code> field for programs to check:
 				</p>
 				{@render codeBlock('{ "error": "not found" }', "error-format")}
 				<div class="mt-4 space-y-2 text-sm leading-relaxed text-foreground-dim">
@@ -411,7 +413,7 @@
 				</div>
 				<p class="mt-3 text-sm leading-relaxed text-foreground-dim">
 					Look up a share by file path. Returns
-					<code class="rounded bg-muted px-1 py-0.5 font-mono text-meta">null</code> if no share exists.
+					<code class="rounded bg-muted px-1 py-0.5 font-mono text-meta">&#123; "share": null &#125;</code> if no share exists.
 				</p>
 				{@render codeBlock('curl -H "Authorization: Bearer onyx_TOKEN" \\\n  "http://localhost:8080/api/shares/by-path?path=/Documents/report.pdf"', "shares-bypath-curl")}
 				<h4 class="mt-4 text-sm font-semibold">Response</h4>
@@ -422,7 +424,7 @@
 					<code class="font-mono text-[15px] font-medium text-foreground">/api/shares/count</code>
 					{@render scopeBadge("read")}
 				</div>
-				<p class="mt-3 text-sm leading-relaxed text-foreground-dim">Get total number of active shares.</p>
+				<p class="mt-3 text-sm leading-relaxed text-foreground-dim">Get the number of share links, including expired ones not cleaned up yet.</p>
 				{@render codeBlock('{ "count": 5 }', "shares-count-resp")}
 			</section>
 
@@ -616,7 +618,7 @@
 									><code class="rounded bg-muted px-1 py-0.5 font-mono">"replace"</code> (overwrite,
 									versions old file; full-scope tokens only, upload-scope tokens get <strong>403</strong>) or
 									<code class="rounded bg-muted px-1 py-0.5 font-mono">"keepBoth"</code>
-									(auto-rename). Omit to fail on conflict (409).</td
+									(auto-rename). Omit to fail on conflict (<strong>422</strong>, sent when the last byte arrives).</td
 								>
 							</tr>
 						</tbody>
@@ -889,7 +891,8 @@
 				<p class="mt-1 text-meta text-muted-foreground">
 					<code class="font-mono">POST /api/versions/&#123;id&#125;/restore</code>: Replaces the
 					current file with this version. The current file is saved as a new version first, unless
-					it is over <code class="font-mono">versions.max_file_size</code>.
+					it is over <code class="font-mono">versions.max_file_size</code> or versioning is turned off;
+					then it is overwritten without a backup.
 				</p>
 				{@render codeBlock('curl -X POST "http://localhost:8080/api/versions/1/restore" \\\n  -H "Authorization: Bearer onyx_TOKEN"', "version-restore-curl")}
 				{@render codeBlock('{ "status": "restored" }', "version-restore-resp")}

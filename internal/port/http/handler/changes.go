@@ -125,7 +125,8 @@ func (h *ChangesHandler) Get(w http.ResponseWriter, r *http.Request) {
 			_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 			needsFlush := false
 
-			if minID > 0 && cursor < minID-1 {
+			// A cursor past maxID is from an older database
+			if (minID > 0 && cursor < minID-1) || cursor > maxID {
 				if _, err := fmt.Fprintf(w, "data: {\"type\":\"behind\"}\n\n"); err != nil {
 					return
 				}
@@ -144,7 +145,7 @@ func (h *ChangesHandler) Get(w http.ResponseWriter, r *http.Request) {
 				needsFlush = true
 			}
 
-			if len(events) == 0 && maxID > cursor {
+			if len(events) == 0 {
 				cursor = maxID
 			}
 

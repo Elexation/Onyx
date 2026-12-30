@@ -36,6 +36,8 @@
 	let loading = $state(false);
 	let existing = $state<ShareLink | null>(null);
 	let showCreateForm = $state(false);
+	let lookupFailed = $state(false);
+	let lookupAttempt = $state(0);
 	let urlInputRef = $state<HTMLInputElement | null>(null);
 	let closeEnabled = $state(false);
 
@@ -53,7 +55,9 @@
 	);
 
 	$effect(() => {
+		lookupAttempt;
 		if (open) {
+			lookupFailed = false;
 			expiresIn = "168h";
 			usePassword = false;
 			password = "";
@@ -64,16 +68,19 @@
 			showCreateForm = false;
 			closeEnabled = false;
 			loading = true;
+			// A slow reply for the last item must not offer its link for replacement here
+			let stale = false;
 			getShareByPath(path)
 				.then((link) => {
-					existing = link;
+					if (!stale) existing = link;
 				})
 				.catch(() => {
-					existing = null;
+					if (!stale) lookupFailed = true;
 				})
 				.finally(() => {
-					loading = false;
+					if (!stale) loading = false;
 				});
+			return () => { stale = true; };
 		}
 	});
 
@@ -92,7 +99,10 @@
 		try {
 			// One link per path, so Replace must revoke the old link first
 			if (existing) {
-				await deleteShare(existing.id);
+				await deleteShare(existing.id).catch((e) => {
+					// Already gone, e.g. revoked in another tab
+					if ((e as { status?: number }).status !== 404) throw e;
+				});
 				existing = null;
 				sharedPaths.remove(path);
 				revoked = true;
@@ -150,6 +160,11 @@
 		<div class="min-h-[200px]">
 		{#if loading}
 			<LoadingState compact />
+		{:else if lookupFailed}
+			<div class="flex flex-col items-center gap-3 py-10 text-sm text-muted-foreground">
+				<p>Couldn't check for an existing link</p>
+				<Button variant="outline" size="sm" onclick={() => lookupAttempt++}>Retry</Button>
+			</div>
 		{:else if shareUrl}
 			<div class="flex flex-col gap-3">
 				<Label>Share URL</Label>
@@ -247,7 +262,7 @@
 					Replace Link…
 				</Button>
 			</Dialog.Footer>
-		{:else if !loading}
+		{:else if !loading && !lookupFailed}
 			<Dialog.Footer>
 				<Button variant="outline" onclick={() => (open = false)} disabled={submitting}>Cancel</Button>
 				<Button

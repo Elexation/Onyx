@@ -19,6 +19,7 @@
 	import { Button } from "#lib/components/ui/button/index.js";
 	import * as Select from "#lib/components/ui/select/index.js";
 	import * as AlertDialog from "#lib/components/ui/alert-dialog/index.js";
+	import { Checkbox } from "#lib/components/ui/checkbox/index.js";
 	import TokenCreateDialog from "#lib/components/dialogs/TokenCreateDialog.svelte";
 	import type { PersonalAccessToken, TokenScope } from "#lib/types.js";
 	import HistoryIcon from "@lucide/svelte/icons/history";
@@ -37,6 +38,7 @@
 	import { changes } from "#lib/changes.ts";
 	import { viewport } from "#lib/stores/viewport.svelte.js";
 	import LoadingState from "#lib/components/LoadingState.svelte";
+	import EmptyState from "#lib/components/EmptyState.svelte";
 	import { formatAbsoluteDate } from "#lib/utils/format.js";
 
 	type IconComponent = typeof HistoryIcon;
@@ -132,6 +134,7 @@
 	let currentPassword = $state("");
 	let newPassword = $state("");
 	let confirmPassword = $state("");
+	let revokeTokensToo = $state(true);
 	let changingPassword = $state(false);
 
 	let shareDisableConfirmOpen = $state(false);
@@ -171,7 +174,12 @@
 		btn?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
 	});
 
-	onMount(async () => {
+	let loadError = $state(false);
+	let tokensError = $state(false);
+
+	async function loadSettings() {
+		loading = true;
+		loadError = false;
 		try {
 			const res = await getSettings();
 			settings = res.values;
@@ -180,11 +188,13 @@
 			sharingChecked = settings["shares.enabled"] === "true";
 			trashChecked = settings["trash.enabled"] === "true";
 		} catch {
-			toast.error("Failed to load settings");
+			loadError = true;
 		} finally {
 			loading = false;
 		}
-	});
+	}
+
+	onMount(() => { loadSettings(); });
 
 	// Values typed or toggled but still inside the 500ms debounce
 	const pendingValues: Record<string, string> = {};
@@ -216,8 +226,10 @@
 	async function refreshSettingsQuiet(): Promise<boolean> {
 		try {
 			const res = await getSettings();
-			settings = res.values;
+			// Keep edits that are typed but not saved yet
+			settings = { ...res.values, ...pendingValues };
 			meta = res.meta;
+			loadError = false;
 			syncMirrors();
 			return true;
 		} catch {
@@ -271,6 +283,7 @@
 			const res = await listTokens();
 			tokens = res.tokens ?? [];
 			tokenMax = res.max;
+			tokensError = false;
 		} catch {
 			// silent: background refresh shouldn't toast
 		}
@@ -330,6 +343,8 @@
 		togglingShare = true;
 		try {
 			const res = await shareCount();
+			// Turned back on meanwhile
+			if (sharingChecked) return;
 			if (res.count === 0) {
 				toggleBool("shares.enabled", false);
 				return;
@@ -362,6 +377,8 @@
 		togglingVersion = true;
 		try {
 			const res = await versionCount();
+			// Turned back on meanwhile
+			if (versioningChecked) return;
 			if (res.count === 0) {
 				toggleBool("versions.enabled", false);
 				return;
@@ -386,8 +403,49 @@
 		versioningChecked = true;
 	}
 
+	// NaN unless raw is a whole number; parseInt would read "1e5" as 1
+	function parseWhole(raw: string): number {
+		const n = raw.trim() === "" ? NaN : Number(raw);
+		return Number.isInteger(n) ? n : NaN;
+	}
+
+	// Limits whose next pass deletes whatever no longer fits; 0 means no limit
+	const purgingLimits: Record<string, string> = {
+		"versions.max_count": "Older versions beyond the new limit",
+		"versions.max_age": "Versions older than the new limit",
+		"versions.max_storage": "The oldest versions, until the rest fit,",
+		"trash.purge_age": "Trashed items older than the new limit",
+		"trash.max_size": "The oldest trashed items, until the rest fit,",
+	};
+	let limitToConfirm = $state<{ key: string; value: string } | null>(null);
+	let limitConfirmOpen = $state(false);
+
+	function saveLimit(key: string, value: string) {
+		const from = parseInt(settings[key] ?? "0");
+		const to = parseInt(value);
+		if (key in purgingLimits && to > 0 && (from === 0 || to < from)) {
+			limitToConfirm = { key, value };
+			limitConfirmOpen = true;
+			return;
+		}
+		save(key, value);
+	}
+
+	function confirmLimit() {
+		if (limitToConfirm) save(limitToConfirm.key, limitToConfirm.value);
+		limitToConfirm = null;
+		limitConfirmOpen = false;
+	}
+
+	// Put the typed number back to the saved one
+	function cancelLimit() {
+		limitToConfirm = null;
+		limitResets++;
+	}
+	let limitResets = $state(0);
+
 	function validateAndSaveInt(key: string, raw: string) {
-		const n = parseInt(raw);
+		const n = parseWhole(raw);
 		const cap = caps[key];
 		if (!cap) return;
 		if (isNaN(n)) {
@@ -402,11 +460,11 @@
 			toast.error(`${cap.label} cannot exceed ${cap.max.toLocaleString()}`);
 			return;
 		}
-		save(key, String(n));
+		saveLimit(key, String(n));
 	}
 
 	function validateAndSaveDuration(key: string, raw: string) {
-		const n = parseInt(raw);
+		const n = parseWhole(raw);
 		const cap = caps[key];
 		if (!cap) return;
 		if (isNaN(n)) {
@@ -421,11 +479,11 @@
 			toast.error(`${cap.label} cannot exceed ${cap.max.toLocaleString()} hours`);
 			return;
 		}
-		save(key, `${n}h`);
+		saveLimit(key, `${n}h`);
 	}
 
 	function validateAndSaveMB(key: string, raw: string) {
-		const n = parseInt(raw);
+		const n = parseWhole(raw);
 		const cap = caps[key];
 		if (!cap) return;
 		if (isNaN(n)) {
@@ -440,7 +498,7 @@
 			toast.error(`${cap.label} cannot exceed ${cap.max.toLocaleString()} MB`);
 			return;
 		}
-		save(key, String(n * 1024 * 1024));
+		saveLimit(key, String(n * 1024 * 1024));
 	}
 
 	function durationToHours(val: string): number {
@@ -454,7 +512,7 @@
 	}
 
 	function validateAndSaveDurationDays(key: string, raw: string) {
-		const n = parseInt(raw);
+		const n = parseWhole(raw);
 		const cap = caps[key];
 		if (!cap) return;
 		if (isNaN(n)) {
@@ -469,7 +527,7 @@
 			toast.error(`${cap.label} cannot exceed ${cap.max.toLocaleString()} days`);
 			return;
 		}
-		save(key, `${n * 24}h`);
+		saveLimit(key, `${n * 24}h`);
 	}
 
 	function bytesToMB(val: string): number {
@@ -493,19 +551,21 @@
 
 	async function loadTokens() {
 		tokensLoading = true;
+		tokensError = false;
 		try {
 			const res = await listTokens();
 			tokens = res.tokens ?? [];
 			tokenMax = res.max;
 		} catch {
-			toast.error("Failed to load tokens");
+			tokensError = true;
 		} finally {
 			tokensLoading = false;
 		}
 	}
 
 	function handleTokenCreated(tok: PersonalAccessToken) {
-		tokens = [tok, ...tokens];
+		// The change feed may have listed it already
+		tokens = [tok, ...tokens.filter((t) => t.id !== tok.id)];
 	}
 
 	function askRevokeToken(tok: PersonalAccessToken) {
@@ -567,8 +627,13 @@
 		}
 		changingPassword = true;
 		try {
-			await changePassword(currentPassword, newPassword);
-			toast.success("Password changed. Other sessions invalidated");
+			const { tokensRevoked } = await changePassword(currentPassword, newPassword, revokeTokensToo);
+			if (tokensRevoked === false) {
+				toast.error("Password changed, but the access tokens couldn't be revoked. Revoke them under Tokens");
+			} else {
+				toast.success(revokeTokensToo ? "Password changed. Other sessions and all tokens stopped working" : "Password changed. Other sessions signed out");
+			}
+			revokeTokensToo = true;
 			currentPassword = "";
 			newPassword = "";
 			confirmPassword = "";
@@ -663,6 +728,10 @@
 			{/if}
 			{#if loading}
 				<LoadingState text="Loading settings…" />
+			{:else if loadError}
+				<EmptyState icon={ServerIcon} title="Failed to load settings" description="Something went wrong. Try again.">
+					<Button variant="outline" size="sm" onclick={loadSettings}>Retry</Button>
+				</EmptyState>
 			{:else}
 				<header class="mb-5 flex items-center justify-between gap-4">
 					<div class="min-w-0">
@@ -695,16 +764,18 @@
 					)}
 
 					{#snippet versionsMaxCount()}
-						<Input
-							id="versions-max-count"
-							type="number"
-							min="0"
-							max="100"
-							step="1"
-							value={settings["versions.max_count"] ?? "10"}
-							onchange={(e) => validateAndSaveInt("versions.max_count", e.currentTarget.value)}
-							class={numInputClass}
-						/>
+						{#key limitResets}
+							<Input
+								id="versions-max-count"
+								type="number"
+								min="0"
+								max="100"
+								step="1"
+								value={settings["versions.max_count"] ?? "10"}
+								onchange={(e) => validateAndSaveInt("versions.max_count", e.currentTarget.value)}
+								class={numInputClass}
+							/>
+						{/key}
 					{/snippet}
 					{@render row(
 						"Maximum versions per file",
@@ -714,16 +785,18 @@
 					)}
 
 					{#snippet versionsMaxAge()}
-						<Input
-							id="versions-max-age"
-							type="number"
-							min="0"
-							max="8760"
-							step="1"
-							value={durationToHours(settings["versions.max_age"] ?? "2160h")}
-							onchange={(e) => validateAndSaveDuration("versions.max_age", e.currentTarget.value)}
-							class={numInputClass}
-						/>
+						{#key limitResets}
+							<Input
+								id="versions-max-age"
+								type="number"
+								min="0"
+								max="8760"
+								step="1"
+								value={durationToHours(settings["versions.max_age"] ?? "2160h")}
+								onchange={(e) => validateAndSaveDuration("versions.max_age", e.currentTarget.value)}
+								class={numInputClass}
+							/>
+						{/key}
 					{/snippet}
 					{@render row(
 						"Maximum version age (hours)",
@@ -752,16 +825,18 @@
 					)}
 
 					{#snippet versionsMaxStorage()}
-						<Input
-							id="versions-max-storage"
-							type="number"
-							min="0"
-							max="20480"
-							step="1"
-							value={bytesToMB(settings["versions.max_storage"] ?? "0")}
-							onchange={(e) => validateAndSaveMB("versions.max_storage", e.currentTarget.value)}
-							class={numInputClass}
-						/>
+						{#key limitResets}
+							<Input
+								id="versions-max-storage"
+								type="number"
+								min="0"
+								max="20480"
+								step="1"
+								value={bytesToMB(settings["versions.max_storage"] ?? "0")}
+								onchange={(e) => validateAndSaveMB("versions.max_storage", e.currentTarget.value)}
+								class={numInputClass}
+							/>
+						{/key}
 					{/snippet}
 					{@render row(
 						"Maximum version storage (MB)",
@@ -787,16 +862,18 @@
 					)}
 
 					{#snippet trashPurgeAge()}
-						<Input
-							id="trash-purge-age"
-							type="number"
-							min="0"
-							max="365"
-							step="1"
-							value={durationToDays(settings["trash.purge_age"] ?? "720h")}
-							onchange={(e) => validateAndSaveDurationDays("trash.purge_age", e.currentTarget.value)}
-							class={numInputClass}
-						/>
+						{#key limitResets}
+							<Input
+								id="trash-purge-age"
+								type="number"
+								min="0"
+								max="365"
+								step="1"
+								value={durationToDays(settings["trash.purge_age"] ?? "720h")}
+								onchange={(e) => validateAndSaveDurationDays("trash.purge_age", e.currentTarget.value)}
+								class={numInputClass}
+							/>
+						{/key}
 					{/snippet}
 					{@render row(
 						"Auto-purge after (days)",
@@ -806,16 +883,18 @@
 					)}
 
 					{#snippet trashMaxSize()}
-						<Input
-							id="trash-max-size"
-							type="number"
-							min="0"
-							max="102400"
-							step="1"
-							value={bytesToMB(settings["trash.max_size"] ?? "0")}
-							onchange={(e) => validateAndSaveMB("trash.max_size", e.currentTarget.value)}
-							class={numInputClass}
-						/>
+						{#key limitResets}
+							<Input
+								id="trash-max-size"
+								type="number"
+								min="0"
+								max="102400"
+								step="1"
+								value={bytesToMB(settings["trash.max_size"] ?? "0")}
+								onchange={(e) => validateAndSaveMB("trash.max_size", e.currentTarget.value)}
+								class={numInputClass}
+							/>
+						{/key}
 					{/snippet}
 					{@render row(
 						"Maximum trash size (MB)",
@@ -910,7 +989,7 @@
 					<div class="mt-8 border-t border-border pt-6">
 						<h3 class="text-sm font-medium">Change password</h3>
 						<p class="mt-0.5 text-xs text-muted-foreground">
-							Other sessions are signed out when the password changes.
+							Other sessions are signed out when the password changes. Share links keep working.
 						</p>
 						<div class="mt-4 max-w-xs space-y-3">
 							<div class="space-y-1">
@@ -941,6 +1020,10 @@
 									bind:value={confirmPassword}
 								/>
 							</div>
+							<label class="flex cursor-pointer items-center gap-2 text-sm">
+								<Checkbox bind:checked={revokeTokensToo} />
+								Also revoke all access tokens
+							</label>
 							<Button
 								onclick={handleChangePassword}
 								disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}
@@ -953,12 +1036,18 @@
 
 				{#if section === "tokens"}
 					<div class="border-t border-border pt-4">
-						<p class="mb-4 text-xs text-muted-foreground">
-							{activeTokenCount} of {tokenMax} used.
-						</p>
+						{#if !tokensError}
+							<p class="mb-4 text-xs text-muted-foreground">
+								{activeTokenCount} of {tokenMax} used.
+							</p>
+						{/if}
 
 						{#if tokensLoading}
 							<p class="text-sm text-muted-foreground">Loading tokens…</p>
+						{:else if tokensError}
+							<EmptyState icon={KeyRoundIcon} title="Failed to load tokens" description="Something went wrong. Try again.">
+								<Button variant="outline" size="sm" onclick={loadTokens}>Retry</Button>
+							</EmptyState>
 						{:else if tokens.length === 0}
 							<p class="text-sm text-muted-foreground">
 								No tokens yet. Create one to authenticate scripts against the Onyx API.
@@ -1033,7 +1122,8 @@
 									currently bound to <span class="font-mono tabular-nums text-foreground">:{activePort}</span>,
 									will switch to <span class="font-mono tabular-nums text-foreground">:{configuredPort}</span>
 									on next restart.
-								{:else}
+								{/if}
+								{#if tlsRestartPending}
 									TLS {configuredTLS ? "enabled" : "disabled"} in settings, will take effect on next restart.
 								{/if}
 							</span>
@@ -1158,6 +1248,26 @@
 			<AlertDialog.Cancel onclick={cancelDisableVersioning}>Cancel</AlertDialog.Cancel>
 			<AlertDialog.Action variant="destructive" onclick={confirmDisableVersioning}>
 				Disable & Delete Versions
+			</AlertDialog.Action>
+		</AlertDialog.Footer>
+	</AlertDialog.Content>
+</AlertDialog.Root>
+
+<AlertDialog.Root
+	bind:open={limitConfirmOpen}
+	onOpenChange={(o) => { if (!o) queueMicrotask(() => { if (limitToConfirm) cancelLimit(); }); }}
+>
+	<AlertDialog.Content>
+		<AlertDialog.Header>
+			<AlertDialog.Title>Lower this limit?</AlertDialog.Title>
+			<AlertDialog.Description>
+				{limitToConfirm ? purgingLimits[limitToConfirm.key] : ""} will be permanently deleted. This can't be undone.
+			</AlertDialog.Description>
+		</AlertDialog.Header>
+		<AlertDialog.Footer>
+			<AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
+			<AlertDialog.Action variant="destructive" onclick={confirmLimit}>
+				Lower limit
 			</AlertDialog.Action>
 		</AlertDialog.Footer>
 	</AlertDialog.Content>

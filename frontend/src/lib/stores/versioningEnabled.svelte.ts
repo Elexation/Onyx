@@ -1,4 +1,5 @@
 import { getSettings } from "#lib/api/settings.js";
+import { changes } from "#lib/changes.ts";
 
 let enabled = $state(true);
 let maxFileSize = $state(0);
@@ -22,3 +23,11 @@ export const versioningEnabled = {
 		}
 	},
 };
+
+// Dialogs make promises from this, so a change on another tab or device must reach it
+changes.on("settings.changed", () => {
+	versioningEnabled.refresh();
+});
+changes.onBehind(() => {
+	versioningEnabled.refresh();
+});

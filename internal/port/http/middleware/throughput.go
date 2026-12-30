@@ -17,9 +17,14 @@ func MinThroughput(bytesPerSec int64, window time.Duration) func(http.Handler) h
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tw := &throughputWriter{ResponseWriter: w}
 			rc := http.NewResponseController(w)
-			stop := make(chan struct{})
-			defer close(stop)
+			stop, stopped := make(chan struct{}), make(chan struct{})
+			// Wait too: on HTTP/2, touching the connection after the handler returns crashes the server
+			defer func() {
+				close(stop)
+				<-stopped
+			}()
 			go func() {
+				defer close(stopped)
 				t := time.NewTicker(window)
 				defer t.Stop()
 				for {

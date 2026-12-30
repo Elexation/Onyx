@@ -52,8 +52,15 @@
 			const sanitized = DOMPurify.sanitize(rendered, {
 				FORBID_ATTR: ['onerror', 'onload', 'onmouseover', 'onfocus', 'onblur', 'onclick'],
 				ALLOWED_URI_REGEXP: /^(?:https?|mailto|tel):/i,
-			});
-			srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${PROSE_STYLES}</style></head><body><article>${sanitized}</article></body></html>`;
+				RETURN_DOM: true,
+			}) as HTMLElement;
+			// Following a link would replace the document inside the sandboxed frame, so show where it goes instead
+			for (const a of sanitized.querySelectorAll("a")) {
+				const href = a.getAttribute("href");
+				a.removeAttribute("href");
+				if (href && href !== a.textContent?.trim()) a.append(` (${href})`);
+			}
+			srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${PROSE_STYLES}</style></head><body><article>${sanitized.innerHTML}</article></body></html>`;
 		} catch (e) {
 			if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
 			error = e instanceof Error ? e.message : "Failed to load file";

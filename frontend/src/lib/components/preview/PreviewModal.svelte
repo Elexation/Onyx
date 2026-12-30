@@ -35,6 +35,9 @@
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 
 	const type = $derived(getPreviewType(file));
+	// The PDF viewer brings its own toolbar, but only once the file is open
+	let pdfReady = $state(false);
+	const ownToolbar = $derived(type === "pdf" && pdfReady);
 	const tooLarge = $derived(isPreviewTooLarge(file));
 
 	const imageSiblings = $derived(
@@ -72,13 +75,13 @@
 
 <dialog
 	bind:this={dialogEl}
-	aria-labelledby={type === "pdf" ? undefined : "preview-modal-title"}
-	aria-label={type === "pdf" ? file.name : undefined}
+	aria-labelledby={ownToolbar ? undefined : "preview-modal-title"}
+	aria-label={ownToolbar ? file.name : undefined}
 	class="fixed inset-0 z-50 m-0 flex h-full max-h-full w-full max-w-full flex-col overflow-hidden border-none bg-black/80 p-0"
 	oncancel={(e) => { e.preventDefault(); closeModal(); }}
 	onclick={handleBackdropClick}
 >
-	{#if type !== "pdf"}
+	{#if !ownToolbar}
 		<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 		<div class="flex items-center justify-between border-b border-border bg-background/90 px-4 py-3 backdrop-blur-sm" onclick={(e) => e.stopPropagation()}>
 			{#if type !== "video"}
@@ -131,7 +134,7 @@
 				{@render previewLoading()}
 			{:then mod}
 				{@const TextPreview = mod.default}
-				<TextPreview path={file.path} {url} />
+				<TextPreview path={file.path} name={file.name} {url} />
 			{:catch}
 				{@render previewError()}
 			{/await}
@@ -178,7 +181,7 @@
 				{@render previewLoading()}
 			{:then mod}
 				{@const PdfPreview = mod.default}
-				<PdfPreview path={file.path} {url} name={file.name} ondownload={handleDownload} onclose={closeModal} />
+				<PdfPreview path={file.path} {url} name={file.name} ondownload={handleDownload} onclose={closeModal} onready={() => (pdfReady = true)} />
 			{:catch}
 				{@render previewError()}
 			{/await}

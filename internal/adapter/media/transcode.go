@@ -85,10 +85,10 @@ type HLSOptions struct {
 // GPU.
 //
 // When StartSegment > 0 the command uses input-side -ss for fast seek,
-// which aligns to the nearest prior keyframe. With -force_key_frames
-// at HLSSegmentSeconds boundaries every seek boundary is also a
-// keyframe, so segment timing stays aligned with the pre-written
-// playlist.
+// which decodes from the prior keyframe but starts output at the exact
+// time. -force_key_frames cuts the output every HLSSegmentSeconds, so
+// segment timing stays aligned with the pre-written playlist; NVENC, QSV
+// and AMF only honor it with forced IDR frames on.
 func (f *FFmpeg) BuildHLSCommand(ctx context.Context, opts HLSOptions) (*exec.Cmd, error) {
 	if f.ffmpegPath == "" {
 		return nil, fmt.Errorf("ffmpeg not available")
@@ -234,6 +234,7 @@ func buildVideoEncoderArgs(enc Encoder, i int, r Rendition, gopFrames int) []str
 			"-c" + sfx, string(enc),
 			"-preset" + sfx, "p4",
 			"-tune" + sfx, "hq",
+			"-forced-idr" + sfx, "1",
 			"-rc" + sfx, "vbr",
 			"-g" + sfx, g,
 			"-b" + sfx, r.VBitrate,
@@ -245,6 +246,7 @@ func buildVideoEncoderArgs(enc Encoder, i int, r Rendition, gopFrames int) []str
 		return []string{
 			"-c" + sfx, string(enc),
 			"-preset" + sfx, "medium",
+			"-forced_idr" + sfx, "1",
 			"-g" + sfx, g,
 			"-b" + sfx, r.VBitrate,
 			"-maxrate" + sfx, r.MaxRate,
@@ -264,6 +266,7 @@ func buildVideoEncoderArgs(enc Encoder, i int, r Rendition, gopFrames int) []str
 		return []string{
 			"-c" + sfx, string(enc),
 			"-quality" + sfx, "quality",
+			"-forced_idr" + sfx, "1",
 			"-rc" + sfx, "vbr_peak",
 			"-g" + sfx, g,
 			"-b" + sfx, r.VBitrate,

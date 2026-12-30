@@ -13,8 +13,13 @@ const SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 export function formatFileSize(bytes: number): string {
 	if (bytes === 0) return "0 B";
 	const i = Math.floor(Math.log(bytes) / Math.log(1000));
-	const index = Math.min(i, SIZE_UNITS.length - 1);
-	const value = bytes / Math.pow(1000, index);
+	let index = Math.min(i, SIZE_UNITS.length - 1);
+	let value = bytes / Math.pow(1000, index);
+	// 999,950 bytes would round to "1000.0 KB"
+	if (index > 0 && value >= 999.95 && index < SIZE_UNITS.length - 1) {
+		index++;
+		value /= 1000;
+	}
 	return index === 0 ? `${bytes} B` : `${value.toFixed(1)} ${SIZE_UNITS[index]}`;
 }
 
@@ -43,7 +48,7 @@ export function formatDate(unixTimestamp: number): string {
 
 	for (const [threshold, unit, divisor] of RELATIVE_THRESHOLDS) {
 		if (absDiff < threshold) {
-			return rtf.format(Math.round(diff / divisor), unit);
+			return rtf.format(Math.trunc(diff / divisor), unit);
 		}
 	}
 

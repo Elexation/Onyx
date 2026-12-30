@@ -25,6 +25,7 @@ type TokenRepo interface {
 	GetByTokenHash(tokenHash string) (*domain.PersonalAccessToken, error)
 	List() ([]domain.PersonalAccessToken, error)
 	Delete(id int64) error
+	DeleteAll() (int64, error)
 	CountActive(now int64) (int64, error)
 	UpdateLastUsed(id, ts int64) error
 	DeleteExpired(now int64) (int64, error)
@@ -138,6 +139,14 @@ func (s *TokenService) Delete(id int64) error {
 	}
 	recordIf(s.events, "token.changed", TokenChangedPayload{Kind: "revoke", ID: id})
 	return nil
+}
+
+func (s *TokenService) DeleteAll() (int64, error) {
+	n, err := s.repo.DeleteAll()
+	if err == nil && n > 0 {
+		recordIf(s.events, "token.changed", TokenChangedPayload{Kind: "revoke"})
+	}
+	return n, err
 }
 
 func (s *TokenService) Count() (int64, error) {

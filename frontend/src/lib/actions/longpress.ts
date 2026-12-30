@@ -6,9 +6,12 @@ export const longpress: Action<HTMLElement, () => void> = (node, callback) => {
 	let fired = false;
 
 	function start(e: PointerEvent) {
+		cancel();
+		fired = false;
 		// Touch and pen only: a still mouse hold would toggle selection and eat the click
 		if (e.pointerType === "mouse") return;
-		fired = false;
+		// A nested button has its own action, like opening the row's menu
+		if (e.target instanceof Element && e.target.closest("button, a") && e.target.closest("button, a") !== node) return;
 		timer = setTimeout(() => {
 			fired = true;
 			currentCallback();

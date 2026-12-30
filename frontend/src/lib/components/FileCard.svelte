@@ -6,6 +6,8 @@
 	import FileIcon from "./FileIcon.svelte";
 	import ThumbnailImage from "./ThumbnailImage.svelte";
 	import FileContextMenu from "./FileContextMenu.svelte";
+	import FileDropdownMenu from "./FileDropdownMenu.svelte";
+	import MoreVerticalIcon from "@lucide/svelte/icons/more-vertical";
 	import Link2Icon from "@lucide/svelte/icons/link-2";
 	import CheckIcon from "@lucide/svelte/icons/check";
 	import { sharedPaths } from "#lib/stores/sharedPaths.svelte.js";
@@ -73,6 +75,8 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		// Keys pressed on the card's menu button are its own
+		if (e.target !== e.currentTarget) return;
 		if (e.key === "Enter") {
 			e.preventDefault();
 			onopen(item);
@@ -167,7 +171,10 @@
 					onopen(item);
 				}}
 				onkeydown={handleKeydown}
-				use:longpress={() => selection.toggle(item.path)}
+				use:longpress={() => {
+					// On tablets the menu opens next and acts on the selection, so never deselect
+					if (viewport.isMobile || !selection.has(item.path)) selection.toggle(item.path);
+				}}
 				use:draggable={{ path: item.path, isDir: item.isDir }}
 				use:droppable={{ path: item.path, ondrop, enabled: item.isDir }}
 				tabindex={0}
@@ -227,11 +234,37 @@
 				</span>
 				{#if sharedPaths.has(item.path)}
 					<span
-						class="absolute top-2 right-2 flex size-5 items-center justify-center rounded-full border border-border-2 bg-background text-accent-brand"
+						class="absolute top-2 left-2 flex size-5 items-center md:right-2 md:left-auto justify-center rounded-full border border-border-2 bg-background text-accent-brand"
 						aria-label="Shared"
 					>
 						<Link2Icon class="size-[11px]" strokeWidth={2.5} />
 					</span>
+				{/if}
+				{#if viewport.isMobile && !selection.isActive}
+					<!-- The right-click menu is off on phones -->
+					<div class="absolute top-0.5 right-0.5" onclick={(e) => e.stopPropagation()} role="presentation">
+						<FileDropdownMenu
+							{item}
+							onopen={() => onopen(item)}
+							onrename={() => onrename(item)}
+							ondelete={() => ondelete(getContextPaths())}
+							{onpaste}
+							onmoveto={() => onmoveto(getContextPaths())}
+							oncopyto={() => oncopyto(getContextPaths())}
+							onversions={() => onversions(item)}
+							onshare={() => onshare(item)}
+						>
+							{#snippet trigger(menuProps)}
+								<button
+									{...menuProps}
+									class="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+									aria-label="More actions"
+								>
+									<MoreVerticalIcon class="size-4" strokeWidth={2} />
+								</button>
+							{/snippet}
+						</FileDropdownMenu>
+					</div>
 				{/if}
 			</div>
 		{/snippet}

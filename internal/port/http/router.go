@@ -42,16 +42,22 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 	trashRL := middleware.NewStreamRateLimiter(trustedProxy)
 	thumbRL := middleware.NewThumbRateLimiter(trustedProxy)
 	uploadCL := middleware.NewConcurrencyLimiter(trustedProxy, 8)
+	// Every tab, script and token of one client together; uploads create folders 6 at a time
+	fileOpCL := middleware.NewConcurrencyLimiter(trustedProxy, 8)
 	sseCL := middleware.NewConcurrencyLimiter(trustedProxy, 10)
 	// Each download holds a file, a goroutine and, for zips, a compressor until the client finishes
 	downloadCL := middleware.NewConcurrencyLimiter(trustedProxy, 8)
 	publicDLCL := middleware.NewConcurrencyLimiter(trustedProxy, 4)
 	// Per share, so one leaked link can only fill a quarter of the public pool
 	shareDLCL := middleware.NewConcurrencyLimiterBy(8, shareLimitKey)
+	// Each segment request can wait 30s on the encoder, then holds a file while it is read
+	publicStreamCL := middleware.NewConcurrencyLimiter(trustedProxy, 8)
+	shareStreamCL := middleware.NewConcurrencyLimiterBy(16, shareLimitKey)
+	publicStreamGlobal := middleware.NewGlobalLimiter(64)
 	// Public-only, so share visitors can never take the admin's download slots
 	publicDLGlobal := middleware.NewGlobalLimiter(32)
 	slowDL := middleware.MinThroughput(minDownloadRate, minDownloadWindow)
-	authHandler := handler.NewAuthHandler(auth, rl, trustedProxy, requireHTTPS)
+	authHandler := handler.NewAuthHandler(auth, tokens, rl, trustedProxy, requireHTTPS)
 	fileHandler := handler.NewFileHandler(files)
 	fileOpsHandler := handler.NewFileOpsHandler(files)
 	uploadHandler := handler.NewUploadHandler(files)
@@ -61,7 +67,7 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 	searchHandler := handler.NewSearchHandler(search)
 	shareHandler := handler.NewShareHandler(shares)
 	publicHandler := handler.NewPublicHandler(shares, files, probe, transcode, shareRL, trustedProxy, requireHTTPS)
-	tokenHandler := handler.NewTokenHandler(tokens)
+	tokenHandler := handler.NewTokenHandler(tokens, auth, rl)
 	thumbsHandler := handler.NewThumbsHandler(thumbs)
 	streamHandler := handler.NewStreamHandler(probe, transcode)
 	storageHandler := handler.NewStorageHandler(files)
@@ -91,17 +97,21 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 		r.Use(middleware.CSRF)
 
 		r.Route("/files", func(r chi.Router) {
-			r.Post("/mkdir", fileOpsHandler.MakeDir)
-			r.Post("/rename", fileOpsHandler.Rename)
-			r.Post("/move", fileOpsHandler.Move)
-			r.Post("/copy", fileOpsHandler.Copy)
-			r.Post("/check-conflicts", uploadHandler.CheckConflicts)
-			r.Delete("/", fileOpsHandler.Delete)
+			r.Group(func(r chi.Router) {
+				r.Use(fileOpCL.Middleware)
+				r.Post("/mkdir", fileOpsHandler.MakeDir)
+				r.Post("/rename", fileOpsHandler.Rename)
+				r.Post("/move", fileOpsHandler.Move)
+				r.Post("/copy", fileOpsHandler.Copy)
+				r.Post("/check-conflicts", uploadHandler.CheckConflicts)
+				r.Delete("/", fileOpsHandler.Delete)
+			})
 			r.Get("/*", fileHandler.List)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(downloadCL.Middleware)
 			r.Get("/download/zip", fileHandler.DownloadZip)
+			r.Post("/download/zip", fileHandler.PrepareZip)
 			r.Get("/download/*", fileHandler.Download)
 			r.Get("/preview/*", fileHandler.Preview)
 		})
@@ -133,7 +143,7 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 		})
 
 		r.Route("/shares", func(r chi.Router) {
-			r.Post("/", shareHandler.Create)
+			r.With(trashRL.Middleware).Post("/", shareHandler.Create)
 			r.Get("/", shareHandler.List)
 			r.Get("/by-path", shareHandler.GetByPath)
 			r.Get("/count", shareHandler.Count)
@@ -146,7 +156,7 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 		r.Get("/storage", storageHandler.GetUsage)
 
 		r.Route("/tokens", func(r chi.Router) {
-			r.Post("/", tokenHandler.Create)
+			r.With(rl.Middleware).Post("/", tokenHandler.Create)
 			r.Get("/", tokenHandler.List)
 			r.Delete("/{id}", tokenHandler.Delete)
 		})
@@ -171,13 +181,16 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 			r.With(slowDL).Get("/api/public/s/{token}/dl", publicHandler.Download)
 			r.With(slowDL).Get("/api/public/s/{token}/dl/*", publicHandler.Download)
 		})
-		r.Get("/api/public/s/{token}/stream/info", publicHandler.StreamInfo)
-		r.Get("/api/public/s/{token}/stream/info/*", publicHandler.StreamInfo)
-		r.Get("/api/public/s/{token}/stream/master", publicHandler.StreamMaster)
-		r.Get("/api/public/s/{token}/stream/master/*", publicHandler.StreamMaster)
-		r.Get("/api/public/s/{token}/stream/playlist/{v}/*", publicHandler.StreamPlaylist)
-		r.Get("/api/public/s/{token}/stream/init/{v}/*", publicHandler.StreamInit)
-		r.Get("/api/public/s/{token}/stream/segment/{v}/{n}/*", publicHandler.StreamSegment)
+		r.Group(func(r chi.Router) {
+			r.Use(publicStreamCL.Middleware, shareStreamCL.Middleware, publicStreamGlobal.Middleware)
+			r.Get("/api/public/s/{token}/stream/info", publicHandler.StreamInfo)
+			r.Get("/api/public/s/{token}/stream/info/*", publicHandler.StreamInfo)
+			r.Get("/api/public/s/{token}/stream/master", publicHandler.StreamMaster)
+			r.Get("/api/public/s/{token}/stream/master/*", publicHandler.StreamMaster)
+			r.Get("/api/public/s/{token}/stream/playlist/{v}/*", publicHandler.StreamPlaylist)
+			r.Get("/api/public/s/{token}/stream/init/{v}/*", publicHandler.StreamInit)
+			r.With(slowDL).Get("/api/public/s/{token}/stream/segment/{v}/{n}/*", publicHandler.StreamSegment)
+		})
 	})
 
 	r.NotFound(apiAware404(web.SPAHandler()))

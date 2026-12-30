@@ -231,3 +231,25 @@ func TestEventStore_Since_BoundsAfterPrune(t *testing.T) {
 		t.Errorf("expected behind condition (cursor=%d < minID-1=%d) to hold", cursor, minID-1)
 	}
 }
+
+// Retention is an hour, so a quiet server's table is usually empty
+func TestEventStore_Since_AllPruned(t *testing.T) {
+	es, db := newEventStoreForTest(t)
+	old := time.Now().Add(-2 * time.Hour).Unix()
+	for range 3 {
+		insertBackdated(t, db, "a", "{}", old)
+	}
+	if _, err := es.Prune(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if latest, err := es.LatestID(); err != nil || latest != 3 {
+		t.Fatalf("latest id %d, %v, want 3", latest, err)
+	}
+	_, minID, maxID, err := es.Since(1, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxID != 3 || !(1 < minID-1) {
+		t.Errorf("client at 1 is not seen as behind: min %d, max %d", minID, maxID)
+	}
+}

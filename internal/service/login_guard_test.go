@@ -116,8 +116,8 @@ func TestLoginGuardResets(t *testing.T) {
 	g.unknownFails = 0
 	fill()
 	c.advance(guardIdleReset)
-	if _, err := g.begin("h2", ""); err != nil {
-		t.Fatalf("idle period did not clear shared count: %v", err)
+	if _, err := g.begin("h", ""); err != nil || g.unknownFails != 1 {
+		t.Fatalf("idle period did not clear shared count: %v, count %d", err, g.unknownFails)
 	}
 }
 
@@ -132,12 +132,13 @@ func TestDeviceToken(t *testing.T) {
 	}
 	other, _ := newDeviceToken("hash-a")
 	forged := id + "." + strings.SplitN(other, ".", 2)[1]
+	longID := strings.Repeat("a", maxDeviceTokenLen)
 	for name, bad := range map[string]string{
 		"other password": tok,
 		"swapped mac":    forged,
 		"no mac":         id,
 		"empty id":       "." + strings.SplitN(tok, ".", 2)[1],
-		"oversized":      strings.Repeat("a", maxDeviceTokenLen+1),
+		"oversized":      longID + "." + deviceMAC("hash-a", longID),
 	} {
 		hash := "hash-a"
 		if name == "other password" {

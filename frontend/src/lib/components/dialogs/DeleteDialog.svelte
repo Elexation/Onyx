@@ -67,7 +67,7 @@
 </script>
 
 <AlertDialog.Root bind:open>
-	<AlertDialog.Content>
+	<AlertDialog.Content escapeKeydownBehavior={submitting ? "ignore" : "close"}>
 		<AlertDialog.Header>
 			{#if trashEnabled}
 				<AlertDialog.Title>Delete {itemName}?</AlertDialog.Title>

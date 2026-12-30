@@ -64,6 +64,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if _, exists := errors[domain.SettingSharesEnabled]; !exists {
 			if count, err := h.shares.DeleteAll(); err != nil {
 				slog.Warn("failed to delete shares on disable", "error", err)
+				errors[domain.SettingSharesEnabled] = "Sharing is off, but the existing links could not be deleted and will work again if you turn it back on"
 			} else if count > 0 {
 				slog.Info("deleted all shares on sharing disable", "count", count)
 			}
@@ -73,9 +74,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Delete all version files when versioning is disabled
 	if v, ok := updates[domain.SettingVersionsEnabled]; ok && v == "false" {
 		if _, exists := errors[domain.SettingVersionsEnabled]; !exists {
-			if count, err := h.versions.PurgeAll(); err != nil {
-				slog.Warn("failed to purge versions on disable", "error", err)
-			} else if count > 0 {
+			count, failed, err := h.versions.PurgeAll()
+			if err != nil || failed > 0 {
+				slog.Warn("failed to purge versions on disable", "failed", failed, "error", err)
+				errors[domain.SettingVersionsEnabled] = "Versioning is off, but some old versions could not be deleted. Turn it on and off again to retry"
+			}
+			if count > 0 {
 				slog.Info("purged all versions on versioning disable", "count", count)
 			}
 		}

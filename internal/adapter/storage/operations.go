@@ -1,8 +1,7 @@
 package storage
 
 import (
-	cryptorand "crypto/rand"
-	"encoding/hex"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +22,7 @@ func (s *LocalStorage) MakeDir(dirPath string) error {
 	dirPath = cleanPath(dirPath)
 	err := s.root.Mkdir(dirPath, 0755)
 	if err != nil && os.IsExist(err) {
-		// Stat, not Lstat: a symlink to a dir reads as a folder in the UI.
+		// Stat, not Lstat: a symlink to a dir can be used as a folder.
 		// A dangling symlink fails Stat and counts as a non-directory blocker.
 		if info, serr := s.root.Stat(dirPath); serr != nil || !info.IsDir() {
 			return fmt.Errorf("mkdir %s: %w", dirPath, ErrFileAtPath)
@@ -32,13 +31,18 @@ func (s *LocalStorage) MakeDir(dirPath string) error {
 	return err
 }
 
-// SameFile reports whether two paths refer to the same underlying file.
-func (s *LocalStorage) SameFile(path1, path2 string) bool {
-	fi1, err := s.root.Stat(cleanPath(path1))
+// SameEntry reports whether two paths name one directory entry, at most in different case.
+// A link and its target, or two hardlinks, are different entries.
+func (s *LocalStorage) SameEntry(path1, path2 string) bool {
+	path1, path2 = cleanPath(path1), cleanPath(path2)
+	if !strings.EqualFold(path1, path2) {
+		return false
+	}
+	fi1, err := s.root.Lstat(path1)
 	if err != nil {
 		return false
 	}
-	fi2, err := s.root.Stat(cleanPath(path2))
+	fi2, err := s.root.Lstat(path2)
 	if err != nil {
 		return false
 	}
@@ -79,15 +83,15 @@ func (s *LocalStorage) moveLocked(p, dst string) OpResult {
 	defer s.lockDest(dst)()
 
 	// os.Rename silently replaces an existing destination; fail the item
-	// instead. SameFile allows no-op moves into the current parent.
-	if _, statErr := s.root.Lstat(dst); statErr == nil && !s.SameFile(p, dst) {
+	// instead. SameEntry allows no-op moves into the current parent.
+	if _, statErr := s.root.Lstat(dst); statErr == nil && !s.SameEntry(p, dst) {
 		return OpResult{Path: "/" + p, Error: "a file or directory already exists at /" + dst}
 	}
 
 	err := s.root.Rename(p, dst)
 	if err != nil && IsCrossDevice(err) {
 		// Cross-device: copy then delete original
-		err = s.copyOne(p, dst)
+		err = s.copyOne(context.Background(), p, dst)
 		if err == nil {
 			err = s.root.RemoveAll(p)
 		}
@@ -103,8 +107,8 @@ func (s *LocalStorage) moveLocked(p, dst string) OpResult {
 // Copy duplicates paths into a destination directory.
 // Files are streamed; directories are copied recursively.
 // If the destination name already exists, a unique name is generated.
-// Returns per-item results.
-func (s *LocalStorage) Copy(paths []string, destination string) []OpResult {
+// Stops when ctx ends. Returns per-item results.
+func (s *LocalStorage) Copy(ctx context.Context, paths []string, destination string) []OpResult {
 	destination = cleanPath(destination)
 	results := make([]OpResult, len(paths))
 
@@ -116,14 +120,14 @@ func (s *LocalStorage) Copy(paths []string, destination string) []OpResult {
 			results[i] = OpResult{Path: "/" + p, Error: "cannot copy a directory into itself"}
 			continue
 		}
-		results[i] = s.copyLocked(p, path.Join(destination, path.Base(p)))
+		results[i] = s.copyLocked(ctx, p, path.Join(destination, path.Base(p)))
 	}
 
 	return results
 }
 
 // copyLocked copies under the chosen name's lock, picking again if an upload took the name meanwhile
-func (s *LocalStorage) copyLocked(p, want string) OpResult {
+func (s *LocalStorage) copyLocked(ctx context.Context, p, want string) OpResult {
 	for {
 		dst, err := s.uniqueName(want)
 		if err != nil {
@@ -134,7 +138,7 @@ func (s *LocalStorage) copyLocked(p, want string) OpResult {
 			unlock()
 			continue
 		}
-		err = s.copyOne(p, dst)
+		err = s.copyOne(ctx, p, dst)
 		unlock()
 		res := OpResult{Path: "/" + dst, Success: err == nil}
 		if err != nil {
@@ -161,7 +165,8 @@ func (s *LocalStorage) insideSelf(p, dst string) bool {
 	if p == "." || dst == p || strings.HasPrefix(dst, p+"/") {
 		return true
 	}
-	src, err := s.root.Stat(p)
+	// Lstat: a link is moved or copied as a link, so it can go anywhere
+	src, err := s.root.Lstat(p)
 	if err != nil || !src.IsDir() {
 		return false
 	}
@@ -184,7 +189,7 @@ func (s *LocalStorage) uniqueName(dst string) (string, error) {
 	}
 
 	dir := path.Dir(dst)
-	name, ext := splitName(path.Base(dst))
+	name, ext := SplitName(path.Base(dst))
 
 	candidate := path.Join(dir, name+" (copy)"+ext)
 	if _, err := s.root.Lstat(candidate); err != nil {
@@ -225,9 +230,13 @@ func (s *LocalStorage) Delete(paths []string) []OpResult {
 	return results
 }
 
+var errSpecialFile = errors.New("pipe, socket or device")
+
 // opError logs err and returns a fixed client-facing message, so syscall text never leaks.
 func opError(op, p string, err error) string {
 	switch {
+	case IsInUse(err):
+		return "file is in use, try again"
 	case errors.Is(err, os.ErrNotExist):
 		return "not found"
 	case errors.Is(err, os.ErrExist):
@@ -236,13 +245,17 @@ func opError(op, p string, err error) string {
 		return "permission denied"
 	case errors.Is(err, syscall.ENOSPC):
 		return "not enough disk space"
+	case errors.Is(err, errSpecialFile):
+		return "pipes, sockets and devices can't be copied"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
 	}
 	slog.Warn("storage operation failed", "op", op, "path", p, "error", err)
 	return op + " failed"
 }
 
-// splitName splits base into stem and extension, keeping dotfiles like ".env" whole.
-func splitName(base string) (string, string) {
+// SplitName splits base into stem and extension, keeping dotfiles like ".env" whole.
+func SplitName(base string) (string, string) {
 	ext := path.Ext(base)
 	if ext == base {
 		return base, ""
@@ -258,18 +271,18 @@ type OpResult struct {
 }
 
 // copyOne copies a single file or directory recursively from src to dst.
-func (s *LocalStorage) copyOne(src, dst string) error {
+func (s *LocalStorage) copyOne(ctx context.Context, src, dst string) error {
 	info, err := s.root.Lstat(src)
 	if err != nil {
 		return err
 	}
 
 	if !info.IsDir() {
-		return s.copyFile(src, dst, info.Mode())
+		return s.copyFile(ctx, src, dst, info.Mode())
 	}
 	// Build under a temp name so a failed copy leaves no partial folder
-	tmp := path.Join(path.Dir(dst), ".onyx-tmp-"+cryptorand.Text())
-	if err = s.copyDir(src, tmp); err == nil {
+	tmp := path.Join(path.Dir(dst), TempName())
+	if err = s.copyDir(ctx, src, tmp); err == nil {
 		err = s.root.Rename(tmp, dst)
 	}
 	if err != nil {
@@ -280,7 +293,7 @@ func (s *LocalStorage) copyOne(src, dst string) error {
 
 // copyFile streams a single file from src to dst via WriteFile, keeping
 // the atomic temp+rename write invariant.
-func (s *LocalStorage) copyFile(src, dst string, mode os.FileMode) error {
+func (s *LocalStorage) copyFile(ctx context.Context, src, dst string, mode os.FileMode) error {
 	if s.isLink(src, mode) {
 		if mode&os.ModeIrregular != 0 {
 			return CopyJunction(filepath.Join(s.dataPath, src), filepath.Join(s.dataPath, dst))
@@ -295,17 +308,38 @@ func (s *LocalStorage) copyFile(src, dst string, mode os.FileMode) error {
 		}
 	}
 
+	// Opening a pipe waits for a writer forever
+	if info, err := s.root.Stat(src); err == nil && isSpecial(info.Mode()) {
+		return fmt.Errorf("copy %s: %w", src, errSpecialFile)
+	}
 	srcFile, err := s.root.Open(src)
 	if err != nil {
 		return fmt.Errorf("open source: %w", err)
 	}
 	defer srcFile.Close()
 
-	return s.WriteFile(dst, srcFile)
+	return s.WriteFile(dst, ContextReader(ctx, srcFile))
+}
+
+// ContextReader fails reads once ctx ends
+func ContextReader(ctx context.Context, r io.Reader) io.Reader {
+	return &contextReader{ctx, r}
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // copyDir recursively copies a directory tree from src to dst.
-func (s *LocalStorage) copyDir(src, dst string) error {
+func (s *LocalStorage) copyDir(ctx context.Context, src, dst string) error {
 	if err := s.root.Mkdir(dst, 0755); err != nil {
 		return fmt.Errorf("mkdir %q: %w", dst, err)
 	}
@@ -326,11 +360,11 @@ func (s *LocalStorage) copyDir(src, dst string) error {
 		dstChild := path.Join(dst, entry.Name())
 
 		if entry.IsDir() {
-			if err := s.copyDir(srcChild, dstChild); err != nil {
+			if err := s.copyDir(ctx, srcChild, dstChild); err != nil {
 				return err
 			}
 		} else {
-			if err := s.copyFile(srcChild, dstChild, entry.Type()); err != nil {
+			if err := s.copyFile(ctx, srcChild, dstChild, entry.Type()); err != nil {
 				return err
 			}
 		}
@@ -374,17 +408,7 @@ func (s *LocalStorage) WriteFile(filePath string, src io.Reader) error {
 		}
 	}
 
-	suffix := make([]byte, 8)
-	if _, err := cryptorand.Read(suffix); err != nil {
-		return fmt.Errorf("temp suffix: %w", err)
-	}
-	tmpName := ".onyx-tmp-" + hex.EncodeToString(suffix)
-	var tmpPath string
-	if dir == "." {
-		tmpPath = tmpName
-	} else {
-		tmpPath = path.Join(dir, tmpName)
-	}
+	tmpPath := path.Join(dir, TempName())
 
 	f, err := s.root.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
 	if err != nil {
@@ -453,15 +477,7 @@ func (s *LocalStorage) AdoptFile(srcPath, destPath string) error {
 		return fmt.Errorf("sync source: %w", err)
 	}
 
-	suffix := make([]byte, 8)
-	if _, err := cryptorand.Read(suffix); err != nil {
-		src.Close()
-		return fmt.Errorf("temp suffix: %w", err)
-	}
-	tmpPath := ".onyx-tmp-" + hex.EncodeToString(suffix)
-	if dir != "." {
-		tmpPath = path.Join(dir, tmpPath)
-	}
+	tmpPath := path.Join(dir, TempName())
 
 	// os.Link takes a raw OS path, so alone among the writes here it is not
 	// confined by s.root: a symlinked parent segment (which mkdirAll lets pass
@@ -530,7 +546,7 @@ func (s *LocalStorage) UniqueName(filePath string) (string, error) {
 	}
 
 	dir := path.Dir(filePath)
-	name, ext := splitName(path.Base(filePath))
+	name, ext := SplitName(path.Base(filePath))
 
 	for i := 1; i <= 999; i++ {
 		candidate := path.Join(dir, fmt.Sprintf("%s (%d)%s", name, i, ext))
@@ -550,6 +566,9 @@ var ErrNotADirectory = errors.New("path segment is not a directory")
 
 // mkdirAll creates a directory and all parents inside the root.
 func (s *LocalStorage) mkdirAll(dirPath string) error {
+	if info, err := s.root.Stat(dirPath); err == nil && info.IsDir() {
+		return nil
+	}
 	parts := strings.Split(dirPath, "/")
 	current := ""
 	for _, part := range parts {

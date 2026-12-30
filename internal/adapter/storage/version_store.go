@@ -2,10 +2,13 @@ package storage
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/KarpelesLab/reflink"
 )
@@ -26,6 +29,12 @@ func NewVersionStore(dataDir, versionsDir string) (*VersionStore, error) {
 	realDataDir, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve data dir: %w", err)
+	}
+	// Half-written versions from a crash
+	if left, err := filepath.Glob(filepath.Join(versionsDir, tempPrefix+"*")); err == nil {
+		for _, p := range left {
+			os.Remove(p)
+		}
 	}
 	return &VersionStore{
 		dataDir:     dataDir,
@@ -81,16 +90,20 @@ func (s *VersionStore) TestReflink() bool {
 }
 
 // StoreVersion copies the file at data-relative filePath into the versions
-// directory using reflink.Auto (reflink → copy_file_range → io.Copy). Returns
-// the versions-relative path of the new version file.
+// directory. Returns the versions-relative path of the copy, which stays fixed
+// when the file is later renamed.
 func (s *VersionStore) StoreVersion(filePath string, timestampNs int64) (string, error) {
 	srcAbs, err := s.safeDataPath(filePath)
 	if err != nil {
 		return "", err
 	}
+	parent, err := ResolveInside(s.realDataDir, filepath.Dir(srcAbs))
+	if err != nil {
+		return "", fmt.Errorf("resolve version source: %w", err)
+	}
+	srcAbs = filepath.Join(parent, filepath.Base(srcAbs))
 
-	relPath := strings.TrimPrefix(filePath, "/")
-	versionRel := fmt.Sprintf("%s.%d", relPath, timestampNs)
+	versionRel := versionBlobPath(strings.TrimPrefix(filePath, "/"), timestampNs)
 	dstAbs, err := s.safeVersionsPath(versionRel)
 	if err != nil {
 		return "", err
@@ -100,15 +113,26 @@ func (s *VersionStore) StoreVersion(filePath string, timestampNs int64) (string,
 		return "", fmt.Errorf("create version parent dir: %w", err)
 	}
 
-	if err := reflink.Auto(srcAbs, dstAbs); err != nil {
+	if err := copyOver(srcAbs, dstAbs, s.versionsDir, 0); err != nil {
 		return "", fmt.Errorf("copy version: %w", err)
 	}
 
 	return versionRel, nil
 }
 
-// RestoreVersion copies the version file back to the data path using
-// reflink.Auto. Overwrites the current file.
+// versionBlobPath appends the timestamp, shortening the name to fit NAME_MAX
+func versionBlobPath(rel string, timestampNs int64) string {
+	dir, base := path.Split(rel)
+	suffix := fmt.Sprintf(".%d", timestampNs)
+	for len(base)+len(suffix) > 255 {
+		_, size := utf8.DecodeLastRuneInString(base)
+		base = base[:len(base)-size]
+	}
+	return dir + base + suffix
+}
+
+// RestoreVersion copies the version file over the current file, keeping the
+// current file's permissions.
 func (s *VersionStore) RestoreVersion(filePath, versionRel string) error {
 	srcAbs, err := s.safeVersionsPath(versionRel)
 	if err != nil {
@@ -125,17 +149,17 @@ func (s *VersionStore) RestoreVersion(filePath, versionRel string) error {
 
 	// Post-MkdirAll symlink resolution: defense-in-depth against a
 	// symlink-in-ancestor escape, mirroring trash restore containment.
-	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(dstAbs))
+	parent, err := ResolveInside(s.realDataDir, filepath.Dir(dstAbs))
 	if err != nil {
-		return fmt.Errorf("resolve restore parent: %w", err)
+		return fmt.Errorf("restore destination: %w", err)
 	}
-	root := s.realDataDir + string(filepath.Separator)
-	if resolvedParent != s.realDataDir && !strings.HasPrefix(resolvedParent, root) {
-		return fmt.Errorf("restore destination escapes data directory")
-	}
+	dstAbs = filepath.Join(parent, filepath.Base(dstAbs))
 
-	// reflink.Auto renames a temp over dst; never remove dst first or a failure loses it
-	if err := reflink.Auto(srcAbs, dstAbs); err != nil {
+	var mode os.FileMode
+	if info, err := os.Lstat(dstAbs); err == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm()
+	}
+	if err := copyOver(srcAbs, dstAbs, parent, mode); err != nil {
 		// Same Windows check as LocalStorage.replace
 		if perr := os.Rename(dstAbs, dstAbs); IsInUse(perr) {
 			err = perr
@@ -143,6 +167,58 @@ func (s *VersionStore) RestoreVersion(filePath, versionRel string) error {
 		return fmt.Errorf("restore version: %w", err)
 	}
 	return nil
+}
+
+// copyOver clones or copies src to a temp file in tmpDir, then renames it over dst. dst is untouched on failure.
+// Mode 0 keeps the default permissions.
+func copyOver(src, dst, tmpDir string, mode os.FileMode) (err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+
+	tmp := filepath.Join(tmpDir, TempName())
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			out.Close()
+			os.Remove(tmp)
+		}
+	}()
+
+	// reflink's own fallback stops at 2 GiB, so copy here instead
+	if reflink.Reflink(out, in, false) != nil {
+		if _, err = io.Copy(out, in); err != nil {
+			return err
+		}
+	}
+	written, err := out.Stat()
+	if err != nil {
+		return err
+	}
+	if written.Size() < info.Size() {
+		return fmt.Errorf("copied %d of %d bytes", written.Size(), info.Size())
+	}
+	if mode != 0 {
+		if err = out.Chmod(mode); err != nil {
+			return err
+		}
+	}
+	if err = out.Sync(); err != nil {
+		return err
+	}
+	if err = out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 // DeleteVersion removes a version file from disk.
@@ -153,100 +229,6 @@ func (s *VersionStore) DeleteVersion(versionRel string) error {
 	}
 	if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("delete version file: %w", err)
-	}
-	return nil
-}
-
-// RenameFile moves a renamed file's versions; takes data paths, not StoreVersion results
-func (s *VersionStore) RenameFile(oldFilePath, newFilePath string) error {
-	// Lexical safety checks on both paths before touching the filesystem.
-	if _, err := s.safeVersionsPath(strings.TrimPrefix(oldFilePath, "/")); err != nil {
-		return err
-	}
-	if _, err := s.safeVersionsPath(strings.TrimPrefix(newFilePath, "/")); err != nil {
-		return err
-	}
-
-	oldRel := strings.TrimPrefix(oldFilePath, "/")
-	newRel := strings.TrimPrefix(newFilePath, "/")
-	oldDir := filepath.Join(s.versionsDir, filepath.FromSlash(filepath.Dir(oldRel)))
-
-	oldBase := filepath.Base(oldRel) + "."
-	newBase := filepath.Base(newRel) + "."
-	newParent := filepath.Join(s.versionsDir, filepath.FromSlash(filepath.Dir(newRel)))
-
-	if err := os.MkdirAll(newParent, 0755); err != nil {
-		return fmt.Errorf("create new version parent: %w", err)
-	}
-
-	entries, err := os.ReadDir(oldDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read version dir: %w", err)
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, oldBase) {
-			continue
-		}
-		suffix := strings.TrimPrefix(name, oldBase)
-		// Version filenames are "{base}.{nanosecondTimestamp}". The suffix
-		// after oldBase must be all digits, otherwise this is actually a
-		// version of a different file whose name shares the prefix
-		// (e.g. versions of "report.docx.bak" would match oldBase "report.docx.").
-		if !isAllDigits(suffix) {
-			continue
-		}
-		src := filepath.Join(oldDir, name)
-		dst := filepath.Join(newParent, newBase+suffix)
-		if err := os.Rename(src, dst); err != nil {
-			return fmt.Errorf("rename version file: %w", err)
-		}
-	}
-	return nil
-}
-
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// RenameDir moves the versions subtree for a renamed directory.
-func (s *VersionStore) RenameDir(oldDirPath, newDirPath string) error {
-	src, err := s.safeVersionsPath(oldDirPath)
-	if err != nil {
-		return err
-	}
-	dst, err := s.safeVersionsPath(newDirPath)
-	if err != nil {
-		return err
-	}
-
-	if _, err := os.Stat(src); err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("stat version dir: %w", err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return fmt.Errorf("create new version parent dir: %w", err)
-	}
-	if err := os.Rename(src, dst); err != nil {
-		return fmt.Errorf("rename version dir: %w", err)
 	}
 	return nil
 }

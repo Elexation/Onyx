@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,10 +28,10 @@ import (
 const (
 	segmentWaitTimeout   = 30 * time.Second
 	segmentPollInterval  = 100 * time.Millisecond
-	forwardSeekTolerance = 10 // restart if N > currentStartSegment + this
+	forwardSeekTolerance = 10 // restart if N is this far past what the run has written
 	restartDebounce      = 2 * time.Second
 	fastFailThreshold    = 3 * time.Second
-	fallbackSlotTimeout  = 10 * time.Second // bounds the software-retry slot wait (holds session.mu)
+	slotWaitTimeout      = 10 * time.Second // bounds every wait for a slot, since it holds session.mu
 	cacheExpiry          = 24 * time.Hour
 	cleanupInterval      = 1 * time.Hour
 
@@ -45,6 +47,11 @@ const (
 
 	// maxClientTranscodes caps ffmpeg runs per public visitor, so one can't take every public slot
 	maxClientTranscodes = 2
+
+	// sharedViewWindow is how recently another viewer must have fetched for a visitor's seek to count as disruptive
+	sharedViewWindow = 30 * time.Second
+	// maxSeekBackoff caps the growing wait between a visitor's disruptive seeks, as doublings of restartDebounce
+	maxSeekBackoff = 4
 
 	// youngCacheDir shields new unregistered dirs from the size limit: initSession builds before registering
 	youngCacheDir = 10 * time.Minute
@@ -72,8 +79,11 @@ var ErrSessionNotFound = errors.New("transcode session not found")
 // segmentWaitTimeout. Maps to HTTP 504.
 var ErrSegmentTimeout = errors.New("segment not ready")
 
-// ErrTranscodeBusy means a public visitor already holds its share of transcodes. Maps to HTTP 503.
-var ErrTranscodeBusy = errors.New("too many transcodes for this client")
+// ErrTranscodeBusy means no transcode slot is free for this client right now. Maps to HTTP 503.
+var ErrTranscodeBusy = errors.New("no transcode slot free for this client")
+
+// errClientAtLimit is ErrTranscodeBusy for a visitor at its own limit, which says nothing about other callers
+var errClientAtLimit = fmt.Errorf("%w: too many at once", ErrTranscodeBusy)
 
 // DefaultTranscodeCacheLimit bounds the transcode cache unless ONYX_TRANSCODE_CACHE_MAX says otherwise
 const DefaultTranscodeCacheLimit int64 = 20 << 30
@@ -105,6 +115,8 @@ type TranscodeSession struct {
 
 	highestRequested atomic.Int64
 
+	slotWait atomic.Bool // a run is waiting for a slot, holding mu
+
 	mu           sync.Mutex
 	startSegment int
 	cancel       context.CancelFunc
@@ -112,6 +124,9 @@ type TranscodeSession struct {
 	startedAt    time.Time
 	evicted      bool            // set by dropSession; blocks software-fallback respawn
 	runClient    TranscodeClient // who started the current run
+	software     bool            // the hardware encoder failed on this source
+	written      int             // first segment the current run has not written yet
+	seekStreak   int             // visitor seeks in a row that cut off someone else's viewing
 
 	// lastUsed is updated under TranscodeService.mu on every GetSegment call,
 	// never on a playlist fetch: polling master.m3u8 must not keep a session
@@ -119,7 +134,9 @@ type TranscodeSession struct {
 	lastUsed time.Time
 	// public is true while only share visitors have used the session, under TranscodeService.mu
 	public bool
-	owner  string // limit key of the visitor who started it, for the cache limit's fair share
+	// viewers maps each client's limit key ("" is the admin) to its last segment fetch, under TranscodeService.mu
+	viewers map[string]time.Time
+	owner   string // limit key of the visitor who started it, for the cache limit's fair share
 }
 
 // Hash returns the content hash used as the session's cache key.
@@ -149,6 +166,8 @@ type TranscodeService struct {
 
 	mu       sync.Mutex
 	sessions map[string]*TranscodeSession
+	// busyDirs holds the cache dirs being built or deleted; a new session waits for its dir
+	busyDirs map[string]chan struct{}
 	sema     chan struct{}
 	// publicSema holds one slot fewer than sema, so share visitors never take the admin's last one
 	publicSema chan struct{}
@@ -158,6 +177,9 @@ type TranscodeService struct {
 	initFlight sync.Map // hash → *transcodeInflight
 
 	reprobing atomic.Bool
+	verifying atomic.Bool
+	// probeHW lists the working hardware encoders
+	probeHW func(context.Context) media.Probe
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -185,10 +207,8 @@ func NewTranscodeService(s *storage.LocalStorage, probe *ProbeService, dataDir, 
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("create transcode cache: %w", err)
 	}
-	limit := runtime.NumCPU() / 2
-	if limit < 1 {
-		limit = 1
-	}
+	// At least one slot for visitors and one only the admin can take
+	limit := max(runtime.NumCPU()/2, 2)
 	absCacheRoot, err := filepath.Abs(cacheRoot)
 	if err != nil {
 		return nil, fmt.Errorf("abs cache root: %w", err)
@@ -209,11 +229,13 @@ func NewTranscodeService(s *storage.LocalStorage, probe *ProbeService, dataDir, 
 		hwaccelPref: hwaccelPref,
 		maxHeight:   maxHeight,
 		sessions:    make(map[string]*TranscodeSession),
+		busyDirs:    make(map[string]chan struct{}),
 		sema:        make(chan struct{}, limit),
-		publicSema:  make(chan struct{}, max(limit-1, 1)),
+		publicSema:  make(chan struct{}, limit-1),
 		clientRuns:  make(map[string]int),
 		stopCh:      make(chan struct{}),
 	}
+	ts.probeHW = func(ctx context.Context) media.Probe { return media.RunProbe(ctx, ts.ffmpeg, true) }
 	ts.cacheLimit.Store(DefaultTranscodeCacheLimit)
 	ts.wg.Add(1)
 	go ts.cleanupLoop()
@@ -296,8 +318,10 @@ func (ts *TranscodeService) Ensure(ctx context.Context, relPath string, client T
 		e := existing.(*transcodeInflight)
 		select {
 		case <-e.done:
-			// Leader refused for its own limit or left? That says nothing about this caller.
-			if errors.Is(e.err, ErrTranscodeBusy) || errors.Is(e.err, context.Canceled) || errors.Is(e.err, context.DeadlineExceeded) {
+			// Leader refused for its own limit or left? That says nothing about this caller. Nor does a full public
+			// pool about the admin; visitors would only wait in line behind each other.
+			busyRetry := errors.Is(e.err, errClientAtLimit) || (!client.Public && errors.Is(e.err, ErrTranscodeBusy))
+			if busyRetry || errors.Is(e.err, context.Canceled) || errors.Is(e.err, context.DeadlineExceeded) {
 				if ctx.Err() == nil {
 					return ts.Ensure(ctx, relPath, client)
 				}
@@ -373,8 +397,12 @@ func claimLocked(s *TranscodeSession, client TranscodeClient) {
 func (ts *TranscodeService) initSession(ctx context.Context, hash, srcKey, absPath, relPath string, info *media.ProbeInfo, rungs []media.Rendition, client TranscodeClient) (*TranscodeSession, error) {
 	// Refuse before building anything, so refused requests leave no cache dirs
 	if client.Public && ts.clientAtLimit(client.Key) {
-		return nil, ErrTranscodeBusy
+		return nil, errClientAtLimit
 	}
+	if err := ts.claimDir(ctx, hash); err != nil {
+		return nil, err
+	}
+	defer ts.releaseDir(hash)
 	sessionDir := filepath.Join(ts.cacheRoot, hash)
 	// stale segments from a killed prior run don't match a fresh run's timeline
 	if err := os.RemoveAll(sessionDir); err != nil {
@@ -458,14 +486,65 @@ func (ts *TranscodeService) evictIfOverCap() {
 		ts.mu.Unlock()
 		return
 	}
-	delete(ts.sessions, oldestHash)
+	ts.unregisterLocked(oldestHash)
 	ts.mu.Unlock()
 
 	ts.dropSession(oldest, "LRU session evicted")
 }
 
+// claimDir waits until no one is building or deleting hash's cache dir, then marks it busy
+func (ts *TranscodeService) claimDir(ctx context.Context, hash string) error {
+	for {
+		ts.mu.Lock()
+		busy, ok := ts.busyDirs[hash]
+		if !ok {
+			ts.busyDirs[hash] = make(chan struct{})
+			ts.mu.Unlock()
+			return nil
+		}
+		ts.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (ts *TranscodeService) releaseDir(hash string) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if busy, ok := ts.busyDirs[hash]; ok {
+		close(busy)
+		delete(ts.busyDirs, hash)
+	}
+}
+
+// claimOrphanDir marks hash's dir busy if no session owns it. False otherwise.
+func (ts *TranscodeService) claimOrphanDir(hash string) bool {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if _, ok := ts.sessions[hash]; ok {
+		return false
+	}
+	if _, ok := ts.busyDirs[hash]; ok {
+		return false
+	}
+	ts.busyDirs[hash] = make(chan struct{})
+	return true
+}
+
+// unregisterLocked takes a session off the map and keeps its dir busy until dropSession is done. Caller holds ts.mu.
+func (ts *TranscodeService) unregisterLocked(hash string) {
+	delete(ts.sessions, hash)
+	if _, ok := ts.busyDirs[hash]; !ok {
+		ts.busyDirs[hash] = make(chan struct{})
+	}
+}
+
 // dropSession stops an already-unregistered session's ffmpeg, waits for it, then deletes its cache dir
 func (ts *TranscodeService) dropSession(s *TranscodeSession, reason string) {
+	defer ts.releaseDir(s.hash)
 	s.mu.Lock()
 	s.evicted = true
 	cancel := s.cancel
@@ -496,7 +575,7 @@ func (ts *TranscodeService) acquirePublic(ctx context.Context, key string) error
 	ts.mu.Lock()
 	if ts.clientRuns[key] >= maxClientTranscodes {
 		ts.mu.Unlock()
-		return ErrTranscodeBusy
+		return errClientAtLimit
 	}
 	// Counted while waiting too, so queued requests can't pile up past the limit
 	ts.clientRuns[key]++
@@ -534,17 +613,21 @@ func (ts *TranscodeService) SessionDir(hash string) string {
 	return ""
 }
 
-// GetSegment returns the bytes of segment N of variant V for the given
-// hash. Blocks up to segmentWaitTimeout waiting for the file to
+// GetSegment opens segment N of variant V for the given hash; the caller
+// closes it. Blocks up to segmentWaitTimeout waiting for the file to
 // appear, triggering a seek restart first if N falls outside the
 // transcode window currently in progress. Seek restart rewinds every
 // variant together.
-func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant, segNum int, client TranscodeClient) ([]byte, error) {
+func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant, segNum int, client TranscodeClient) (io.ReadSeekCloser, error) {
 	ts.mu.Lock()
 	session, ok := ts.sessions[hash]
 	if ok {
 		session.lastUsed = time.Now()
 		claimLocked(session, client)
+		if session.viewers == nil {
+			session.viewers = make(map[string]time.Time)
+		}
+		session.viewers[client.Key] = session.lastUsed
 	}
 	ts.mu.Unlock()
 	if !ok {
@@ -563,11 +646,15 @@ func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant
 	}
 
 	segPath := filepath.Join(session.dir, media.HLSSegmentName(variant, segNum))
-	if data, ok := readIfStable(segPath); ok {
-		return data, nil
+	// Visitors queued on mu would each wait out the slot timeout in turn
+	if client.Public && session.slotWait.Load() {
+		return nil, ErrTranscodeBusy
 	}
-
 	session.mu.Lock()
+	if session.evicted {
+		session.mu.Unlock()
+		return nil, ErrSessionNotFound
+	}
 	// a segment missing on disk while no ffmpeg is running (idle stop,
 	// crashed run) never appears without a restart, even inside the window
 	runExited := false
@@ -578,8 +665,30 @@ func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant
 		default:
 		}
 	}
-	needRestart := segNum < session.startSegment || segNum > session.startSegment+forwardSeekTolerance || runExited
+	session.advanceWritten(variant)
+	// Only the segment being written right now can be incomplete; watch its size below
+	if runExited || segNum < session.written-1 {
+		if f, err := openSegment(segPath); err == nil {
+			session.mu.Unlock()
+			return f, nil
+		}
+	} else if !session.fresh(segPath) {
+		// The current run will overwrite an older run's file, maybe while it is being sent
+		if f, err := copySegment(segPath); err == nil {
+			if !session.fresh(segPath) {
+				session.mu.Unlock()
+				return f, nil
+			}
+			f.Close()
+		}
+	}
+	needRestart := segNum < session.startSegment || segNum > session.written+forwardSeekTolerance || runExited
 	if needRestart {
+		if client.Public && !runExited && ts.disruptiveSeek(session, client) {
+			session.mu.Unlock()
+			slog.Info("security_event", "event", "transcode_seek_refused", "hash", hash, "seg", segNum)
+			return nil, ErrTranscodeBusy
+		}
 		// Debounce: if the current ffmpeg just started, refuse the restart
 		// rather than killing and respawning it. Prevents out-of-window
 		// segment requests from churning ffmpeg at an attacker's request rate
@@ -605,8 +714,8 @@ func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant
 	for {
 		if info, err := os.Stat(segPath); err == nil && info.Size() > 0 {
 			if info.Size() == lastSize {
-				if data, err := os.ReadFile(segPath); err == nil {
-					return data, nil
+				if f, err := openSegment(segPath); err == nil {
+					return f, nil
 				}
 			}
 			lastSize = info.Size()
@@ -622,23 +731,93 @@ func (ts *TranscodeService) GetSegment(ctx context.Context, hash string, variant
 	}
 }
 
-// readIfStable returns the file contents if it exists and its size is
-// stable across two stat calls 100ms apart.
-func readIfStable(path string) ([]byte, bool) {
-	first, err := os.Stat(path)
-	if err != nil || first.Size() == 0 {
-		return nil, false
-	}
-	time.Sleep(100 * time.Millisecond)
-	second, err := os.Stat(path)
-	if err != nil || second.Size() != first.Size() {
-		return nil, false
-	}
-	data, err := os.ReadFile(path)
+// openSegment opens a segment file. Error if missing or empty.
+func openSegment(path string) (*os.File, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return data, true
+	if info, err := f.Stat(); err != nil || info.Size() == 0 {
+		f.Close()
+		return nil, os.ErrNotExist
+	}
+	return f, nil
+}
+
+// segmentCopy is a private copy of a segment, deleted on Close
+type segmentCopy struct{ *os.File }
+
+func (c segmentCopy) Close() error {
+	err := c.File.Close()
+	os.Remove(c.Name())
+	return err
+}
+
+// copySegment copies a segment to a temp file beside it, rewound for reading. Error if missing or empty.
+func copySegment(path string) (io.ReadSeekCloser, error) {
+	src, err := openSegment(path)
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(path), "serve-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	c := segmentCopy{tmp}
+	if _, err = io.Copy(tmp, src); err == nil {
+		_, err = tmp.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// advanceWritten moves written past the segments the current run has produced. Older runs' leftovers don't count.
+// Caller holds s.mu.
+func (s *TranscodeSession) advanceWritten(variant int) {
+	for s.fresh(filepath.Join(s.dir, media.HLSSegmentName(variant, s.written))) {
+		s.written++
+	}
+}
+
+// fresh reports whether the current run wrote the file at path. False if missing.
+func (s *TranscodeSession) fresh(path string) bool {
+	info, err := os.Stat(path)
+	// File times are coarser than the clock
+	return err == nil && !info.ModTime().Before(s.startedAt.Add(-time.Second))
+}
+
+// disruptiveSeek reports whether to refuse a visitor's seek because it would cut off what others are watching. The
+// admin's viewing always wins; between visitors, repeated seeks wait longer each time. Caller holds s.mu.
+func (ts *TranscodeService) disruptiveSeek(s *TranscodeSession, client TranscodeClient) bool {
+	now := time.Now()
+	adminWatching, othersWatching := false, false
+	ts.mu.Lock()
+	for key, at := range s.viewers {
+		if now.Sub(at) > sharedViewWindow {
+			delete(s.viewers, key)
+		} else if key == "" {
+			adminWatching = true
+		} else if key != client.Key {
+			othersWatching = true
+		}
+	}
+	ts.mu.Unlock()
+	if adminWatching {
+		return true
+	}
+	if !othersWatching {
+		s.seekStreak = 0
+		return false
+	}
+	if now.Sub(s.startedAt) < restartDebounce<<min(s.seekStreak, maxSeekBackoff) {
+		return true
+	}
+	s.seekStreak++
+	return false
 }
 
 // Shutdown cancels the cleanup loop and every active session's ffmpeg,
@@ -676,6 +855,16 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 	if client.Public && ts.publicStartRefusedLocked(s, client.Key) {
 		return ErrTranscodeBusy
 	}
+	parent := ctx
+	ctx, cancelWait := context.WithTimeout(ctx, slotWaitTimeout)
+	defer cancelWait()
+	// Giving up on a slot is "busy, try again", unless the caller itself left
+	waitErr := func(err error) error {
+		if parent.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return ErrTranscodeBusy
+		}
+		return err
+	}
 	s.startedAt = time.Now()
 	if s.cancel != nil {
 		s.cancel()
@@ -685,10 +874,12 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 		ts.trimPartialTail(s)
 	}
 
+	s.slotWait.Store(true)
+	defer s.slotWait.Store(false)
 	// Public runs take a public slot first, so one sema slot always stays free for the admin
 	if client.Public {
 		if err := ts.acquirePublic(ctx, client.Key); err != nil {
-			return err
+			return waitErr(err)
 		}
 	}
 	release := func() {
@@ -708,12 +899,15 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 			if client.Public {
 				ts.releasePublic(client.Key)
 			}
-			return ctx.Err()
+			return waitErr(ctx.Err())
 		}
 	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	enc := ts.Encoder()
+	if s.software {
+		enc = media.EncoderSoftware
+	}
 	cmd, err := ts.ffmpeg.BuildHLSCommand(runCtx, media.HLSOptions{
 		SrcPath:      s.srcPath,
 		OutDir:       s.dir,
@@ -741,6 +935,7 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 	s.cancel = cancel
 	s.runDone = done
 	s.startSegment = fromSegment
+	s.written = fromSegment
 	s.runClient = client
 
 	go ts.waitFFmpeg(runCtx, cmd, s, done, fromSegment, stderrBuf, enc, client)
@@ -749,8 +944,8 @@ func (ts *TranscodeService) startFFmpegLocked(ctx context.Context, s *TranscodeS
 }
 
 // waitFFmpeg reaps the process, releases the semaphore slot, and (when
-// the process failed under a hardware encoder) falls back to software
-// and triggers a background re-probe.
+// the process failed under a hardware encoder) retries this session in
+// software and checks in the background whether the encoder still works.
 func (ts *TranscodeService) waitFFmpeg(runCtx context.Context, cmd *exec.Cmd, s *TranscodeSession, done chan struct{}, fromSegment int, stderrBuf *boundedBuffer, encoder media.Encoder, client TranscodeClient) {
 	startTime := s.startedAt
 	err := cmd.Wait()
@@ -786,14 +981,13 @@ func (ts *TranscodeService) waitFFmpeg(runCtx context.Context, cmd *exec.Cmd, s 
 					"stderr", stderr,
 				)
 			}
-			ts.setEncoder(media.EncoderSoftware)
-			// Order is load-bearing. triggerReprobe's wg.Add must precede
+			// Order is load-bearing. verifyEncoder's wg.Add must precede
 			// close(done): Shutdown unblocks from <-done and reaches wg.Wait,
 			// so an Add after the close races a returned Wait (panic).
 			// close(done) must precede retryWithSoftware: a concurrent
 			// seek-restart holds s.mu inside startFFmpegLocked waiting on
 			// <-s.runDone (this done): taking s.mu before closing deadlocks.
-			ts.triggerReprobe()
+			ts.verifyEncoder(encoder)
 			close(done)
 			ts.retryWithSoftware(s, done, fromSegment, client)
 			return
@@ -850,9 +1044,8 @@ func (ts *TranscodeService) retryWithSoftware(s *TranscodeSession, oldDone chan 
 		return
 	}
 
-	slotCtx, cancel := context.WithTimeout(context.Background(), fallbackSlotTimeout)
-	defer cancel()
-	if err := ts.startFFmpegLocked(slotCtx, s, fromSegment, client); err != nil {
+	s.software = true
+	if err := ts.startFFmpegLocked(context.Background(), s, fromSegment, client); err != nil {
 		slog.Error("ffmpeg software fallback retry failed",
 			"hash", s.hash,
 			"from_segment", fromSegment,
@@ -864,6 +1057,35 @@ func (ts *TranscodeService) retryWithSoftware(s *TranscodeSession, oldDone chan 
 			"from_segment", fromSegment,
 		)
 	}
+}
+
+// verifyEncoder tests a hardware encoder that failed on one source, and moves everyone to software only if it is
+// really broken. One bad video must not slow down every other one.
+func (ts *TranscodeService) verifyEncoder(enc media.Encoder) {
+	if !ts.verifying.CompareAndSwap(false, true) {
+		return
+	}
+	ts.wg.Add(1)
+	go func() {
+		defer ts.wg.Done()
+		defer ts.verifying.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		go func() {
+			select {
+			case <-ts.stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		probe := ts.probeHW(ctx)
+		if ctx.Err() != nil || slices.Contains(probe.Available, enc) || ts.Encoder() != enc {
+			return
+		}
+		slog.Warn("hardware encoder no longer works, using software", "encoder", enc)
+		ts.setEncoder(media.EncoderSoftware)
+		ts.triggerReprobe()
+	}()
 }
 
 // triggerReprobe starts a new reprobeLoop goroutine if one is not
@@ -1207,7 +1429,13 @@ func (ts *TranscodeService) sweepCache() {
 		if info.ModTime().After(threshold) {
 			continue
 		}
-		if err := os.RemoveAll(dirPath); err != nil {
+		// The snapshot above may be old by now
+		if !ts.claimOrphanDir(hash) {
+			continue
+		}
+		err = os.RemoveAll(dirPath)
+		ts.releaseDir(hash)
+		if err != nil {
 			slog.Warn("transcode cleanup: remove failed", "dir", dirPath, "error", err)
 			continue
 		}
@@ -1274,7 +1502,7 @@ func (ts *TranscodeService) reprobe() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	probe := media.RunProbe(ctx, ts.ffmpeg, true)
+	probe := ts.probeHW(ctx)
 	current := ts.Encoder()
 	pref := strings.ToLower(strings.TrimSpace(ts.hwaccelPref))
 

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Elexation/onyx/internal/adapter/storage"
@@ -87,7 +89,9 @@ type InvalidRenameError struct{ Reason string }
 func (e *InvalidRenameError) Error() string { return e.Reason }
 
 // lockFinalize acquires the finalize lock for dest, creating it on first use.
+// Case is folded, since a case-insensitive disk treats A.txt and a.txt as one file.
 func (s *FileService) lockFinalize(dest string) *finalizeLock {
+	dest = strings.ToLower(dest)
 	s.finalizeMu.Lock()
 	l := s.finalizeLocks[dest]
 	if l == nil {
@@ -105,7 +109,7 @@ func (s *FileService) unlockFinalize(dest string, l *finalizeLock) {
 	s.finalizeMu.Lock()
 	l.refs--
 	if l.refs == 0 {
-		delete(s.finalizeLocks, dest)
+		delete(s.finalizeLocks, strings.ToLower(dest))
 	}
 	s.finalizeMu.Unlock()
 }
@@ -362,28 +366,21 @@ func (s *FileService) Rename(filePath, newName string) error {
 		// Lstat: a dangling symlink at the target still occupies the name
 		if _, err := s.storage.Lstat(targetPath); err == nil {
 			// Allow case-only renames (same file on case-insensitive FS)
-			if !s.storage.SameFile(filePath, targetPath) {
+			if !s.storage.SameEntry(filePath, targetPath) {
 				return &ConflictError{Path: targetPath}
 			}
 		}
-		return s.storage.Rename(filePath, newName)
+		if err := s.storage.Rename(filePath, newName); err != nil {
+			return err
+		}
+		s.renameVersions(filePath, targetPath, info.IsDir)
+		return nil
 	}(); err != nil {
 		return err
 	}
 
 	if s.indexer != nil {
 		s.indexer.NotifyRenamed(ensureSlashPrefix(filePath), ensureSlashPrefix(targetPath), info.IsDir)
-	}
-	if s.versions != nil {
-		if info.IsDir {
-			if err := s.versions.RenameDirVersions(filePath, targetPath); err != nil {
-				slog.Warn("rename versions for directory", "path", filePath, "error", err)
-			}
-		} else {
-			if err := s.versions.RenameFileVersions(filePath, targetPath); err != nil {
-				slog.Warn("rename versions for file", "path", filePath, "error", err)
-			}
-		}
 	}
 	s.cascadeShareRewrite(ensureSlashPrefix(filePath), ensureSlashPrefix(targetPath), info.IsDir)
 	newFull := ensureSlashPrefix(targetPath)
@@ -401,13 +398,10 @@ func (s *FileService) Move(paths []string, destination string) ([]storage.OpResu
 	// Validate destination is a directory
 	info, err := s.storage.Stat(destination)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("destination not found: %s", destination)
-		}
 		return nil, err
 	}
 	if !info.IsDir {
-		return nil, fmt.Errorf("destination is not a directory: %s", destination)
+		return nil, &os.PathError{Op: "open", Path: destination, Err: syscall.ENOTDIR}
 	}
 
 	// Pre-stat each path so we can update version/index/share records after
@@ -421,10 +415,11 @@ func (s *FileService) Move(paths []string, destination string) ([]storage.OpResu
 		}
 	}
 
-	results := s.storage.Move(paths, destination)
-
-	for i, r := range results {
-		if !r.Success {
+	results := make([]storage.OpResult, len(paths))
+	for i := range paths {
+		// One at a time, so a long copy doesn't leave earlier items' versions and shares on their old paths
+		results[i] = s.storage.Move(paths[i:i+1], destination)[0]
+		if !results[i].Success {
 			continue
 		}
 		oldPath := canonPath(paths[i])
@@ -432,17 +427,7 @@ func (s *FileService) Move(paths []string, destination string) ([]storage.OpResu
 		if s.indexer != nil {
 			s.indexer.NotifyMoved(oldPath, newPath, isDir[paths[i]])
 		}
-		if s.versions != nil {
-			if isDir[paths[i]] {
-				if err := s.versions.RenameDirVersions(oldPath, newPath); err != nil {
-					slog.Warn("move versions for directory", "path", oldPath, "error", err)
-				}
-			} else {
-				if err := s.versions.RenameFileVersions(oldPath, newPath); err != nil {
-					slog.Warn("move versions for file", "path", oldPath, "error", err)
-				}
-			}
-		}
+		s.renameVersions(oldPath, newPath, isDir[paths[i]])
 		s.cascadeShareRewrite(oldPath, newPath, isDir[paths[i]])
 		recordIf(s.events, "file.changed", FileChangedPayload{
 			Path:       newPath,
@@ -453,6 +438,20 @@ func (s *FileService) Move(paths []string, destination string) ([]storage.OpResu
 	}
 
 	return results, nil
+}
+
+// renameVersions keeps a renamed or moved item's versions with it
+func (s *FileService) renameVersions(oldPath, newPath string, isDir bool) {
+	if s.versions == nil {
+		return
+	}
+	rename := s.versions.RenameFileVersions
+	if isDir {
+		rename = s.versions.RenameDirVersions
+	}
+	if err := rename(oldPath, newPath); err != nil {
+		slog.Warn("keep versions with renamed item", "from", oldPath, "to", newPath, "error", err)
+	}
 }
 
 func ensureSlashPrefix(p string) string {
@@ -472,19 +471,16 @@ func canonPath(p string) string {
 }
 
 // Copy duplicates paths into a destination directory.
-func (s *FileService) Copy(paths []string, destination string) ([]storage.OpResult, error) {
+func (s *FileService) Copy(ctx context.Context, paths []string, destination string) ([]storage.OpResult, error) {
 	info, err := s.storage.Stat(destination)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("destination not found: %s", destination)
-		}
 		return nil, err
 	}
 	if !info.IsDir {
-		return nil, fmt.Errorf("destination is not a directory: %s", destination)
+		return nil, &os.PathError{Op: "open", Path: destination, Err: syscall.ENOTDIR}
 	}
 
-	results := s.storage.Copy(paths, destination)
+	results := s.storage.Copy(ctx, paths, destination)
 	for _, r := range results {
 		if !r.Success {
 			continue
@@ -492,9 +488,7 @@ func (s *FileService) Copy(paths []string, destination string) ([]storage.OpResu
 		// r.Path is the copy's actual (possibly uniquified) destination
 		newPath := r.Path
 		if s.indexer != nil {
-			if info, err := s.storage.Stat(newPath); err == nil {
-				s.indexer.NotifyCopied(newPath, info.IsDir, info.Size, info.ModTime)
-			}
+			s.indexer.NotifyAdded(newPath)
 		}
 		recordIf(s.events, "file.changed", FileChangedPayload{
 			Path:       newPath,
@@ -605,7 +599,7 @@ func (s *FileService) CheckConflicts(targetDir string, relativePaths []string) (
 		fpClean := filepath.Clean(filepath.FromSlash(strings.TrimLeft(rp, "/")))
 		sep := string(filepath.Separator)
 		if fpClean == "" || fpClean == "." || fpClean == ".." || strings.HasPrefix(fpClean, ".."+sep) {
-			return nil, fmt.Errorf("invalid relative path: %q", rp)
+			return nil, ErrUploadInvalidPath
 		}
 		clean := filepath.ToSlash(fpClean)
 		fullPath := path.Join(targetDir, clean)
@@ -699,6 +693,7 @@ func (s *FileService) CompleteUpload(targetDir, relativePath, conflictStrategy, 
 	l := s.lockFinalize(destPath)
 	defer s.unlockFinalize(destPath, l)
 
+	replaced := false
 	var exists, destIsDir bool
 	if info, err := s.storage.Lstat(destPath); err == nil {
 		exists = true
@@ -722,9 +717,11 @@ func (s *FileService) CompleteUpload(targetDir, relativePath, conflictStrategy, 
 			// content (e.g. disk full). CreateVersion returns nil for legit
 			// skip cases (disabled, missing, oversized).
 			if s.versions != nil {
-				if err := s.versions.CreateVersion("/" + destPath); err != nil {
+				snapshot, err := s.versions.Snapshot("/" + destPath)
+				if err != nil {
 					return "", fmt.Errorf("create version before replace: %w", err)
 				}
+				defer func() { s.versions.SettleSnapshot(snapshot, 0, replaced) }()
 			}
 		case "keepBoth":
 			// The resolved unique name is a different lock key than destPath,
@@ -773,6 +770,7 @@ func (s *FileService) CompleteUpload(targetDir, relativePath, conflictStrategy, 
 		}
 		return "", fmt.Errorf("write upload: %w", err)
 	}
+	replaced = true
 
 	finalPath := "/" + destPath
 	if s.indexer != nil {

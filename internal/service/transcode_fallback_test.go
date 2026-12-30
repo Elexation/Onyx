@@ -17,6 +17,7 @@ func TestWaitFFmpeg_FastFailFallsBackToSoftware(t *testing.T) {
 		stopCh:      make(chan struct{}),
 		sessions:    make(map[string]*TranscodeSession),
 		ffmpeg:      media.Detect(),
+		probeHW:     func(context.Context) media.Probe { return media.Probe{} },
 	}
 
 	done := make(chan struct{})
@@ -38,6 +39,10 @@ func TestWaitFFmpeg_FastFailFallsBackToSoftware(t *testing.T) {
 	stderrBuf := &boundedBuffer{max: 1024}
 	ts.waitFFmpeg(context.Background(), cmd, s, done, 0, stderrBuf, media.EncoderNVENC, TranscodeClient{})
 
+	waitUntil(t, func() bool { return !ts.verifying.Load() })
+	if !s.software {
+		t.Error("session was not moved to software")
+	}
 	if enc := ts.Encoder(); enc != media.EncoderSoftware {
 		t.Errorf("expected encoder to be %q after fast fail, got %q", media.EncoderSoftware, enc)
 	}
@@ -65,6 +70,7 @@ func TestWaitFFmpeg_SlowFailAlsoFallsBack(t *testing.T) {
 		stopCh:      make(chan struct{}),
 		sessions:    make(map[string]*TranscodeSession),
 		ffmpeg:      media.Detect(),
+		probeHW:     func(context.Context) media.Probe { return media.Probe{} },
 	}
 
 	done := make(chan struct{})
@@ -85,6 +91,10 @@ func TestWaitFFmpeg_SlowFailAlsoFallsBack(t *testing.T) {
 	stderrBuf := &boundedBuffer{max: 1024}
 	ts.waitFFmpeg(context.Background(), cmd, s, done, 0, stderrBuf, media.EncoderNVENC, TranscodeClient{})
 
+	waitUntil(t, func() bool { return !ts.verifying.Load() })
+	if !s.software {
+		t.Error("session was not moved to software")
+	}
 	if enc := ts.Encoder(); enc != media.EncoderSoftware {
 		t.Errorf("expected encoder to be %q after slow fail, got %q", media.EncoderSoftware, enc)
 	}
@@ -276,6 +286,50 @@ func TestTriggerReprobe_PreventsConcurrent(t *testing.T) {
 	// Give any goroutine a moment to start (there shouldn't be one).
 	time.Sleep(50 * time.Millisecond)
 
+	close(ts.stopCh)
+	ts.wg.Wait()
+	if !ts.reprobing.Load() {
+		t.Error("a second probe loop ran and cleared the flag")
+	}
+}
+
+func waitUntil(t *testing.T, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+	}
+}
+
+// A corrupt video fails on any encoder, and must not push every other video to software
+func TestWaitFFmpeg_BadSourceKeepsHardwareForOthers(t *testing.T) {
+	ts := &TranscodeService{
+		encoder:     media.EncoderNVENC,
+		hwaccelPref: "auto",
+		sema:        make(chan struct{}, 2),
+		stopCh:      make(chan struct{}),
+		sessions:    make(map[string]*TranscodeSession),
+		ffmpeg:      media.Detect(),
+		probeHW: func(context.Context) media.Probe {
+			return media.Probe{Available: []media.Encoder{media.EncoderNVENC}}
+		},
+	}
+	done := make(chan struct{})
+	s := &TranscodeSession{hash: "bad-source", runDone: done, startedAt: time.Now(), cancel: func() {}, dir: t.TempDir()}
+	ts.sema <- struct{}{}
+	cmd := exec.Command("cmd", "/C", "exit 1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ts.waitFFmpeg(context.Background(), cmd, s, done, 0, &boundedBuffer{max: 1024}, media.EncoderNVENC, TranscodeClient{})
+	waitUntil(t, func() bool { return !ts.verifying.Load() })
+	s.mu.Lock()
+	software := s.software
+	s.mu.Unlock()
+	if !software || ts.Encoder() != media.EncoderNVENC {
+		t.Errorf("session software=%v, service encoder=%q", software, ts.Encoder())
+	}
 	close(ts.stopCh)
 	ts.wg.Wait()
 }

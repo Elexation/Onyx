@@ -135,7 +135,7 @@ func (h *FileOpsHandler) Copy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results, err := h.files.Copy(req.Paths, req.Destination)
+	results, err := h.files.Copy(r.Context(), req.Paths, req.Destination)
 	if err != nil {
 		writeFileError(w, err)
 		return

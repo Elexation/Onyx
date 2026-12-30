@@ -1,3 +1,5 @@
+import { endSession } from "#lib/api.ts";
+
 type Listener = (payload: any) => void;
 type BehindListener = () => void;
 
@@ -8,15 +10,42 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Map<string, Set<Listener>>();
 const behindListeners = new Set<BehindListener>();
 
-function connect() {
+// Refetch everything: changes may have been missed
+function notifyBehind() {
+	for (const fn of behindListeners) {
+		try {
+			fn();
+		} catch (err) {
+			console.error("changes onBehind listener error", err);
+		}
+	}
+}
+
+// The browser gives up on any non-200 reply, so retry here, unless the session is what ended
+async function reconnect() {
 	reconnectTimer = null;
+	const signedOut = await fetch("/api/auth/status", { credentials: "include" })
+		.then(async (res) => res.ok && !(await res.json()).authenticated)
+		.catch(() => false);
+	if (!active) return;
+	if (signedOut) {
+		changes.stop();
+		await endSession();
+		return;
+	}
+	connect(true);
+}
+
+function connect(resumed = false) {
 	// A reconnect scheduled before stop() must not reopen the stream
 	if (es || !active) return;
 	es = new EventSource("/api/changes");
+	// A new stream starts at the latest event, so whatever happened while it was down is lost
+	if (resumed) es.addEventListener("open", notifyBehind, { once: true });
 	es.onerror = () => {
 		if (es?.readyState === EventSource.CLOSED) {
 			disconnect();
-			if (active) reconnectTimer = setTimeout(connect, 5000);
+			if (active) reconnectTimer = setTimeout(reconnect, 5000);
 		}
 	};
 	es.onmessage = (e) => {
@@ -27,13 +56,7 @@ function connect() {
 			return;
 		}
 		if (msg.type === "behind") {
-			for (const fn of behindListeners) {
-				try {
-					fn();
-				} catch (err) {
-					console.error("changes onBehind listener error", err);
-				}
-			}
+			notifyBehind();
 			return;
 		}
 		const subs = listeners.get(msg.type);

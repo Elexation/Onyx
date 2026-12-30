@@ -263,6 +263,7 @@ func (s *TrashService) moveOne(filePath string) (*domain.TrashItem, MoveToTrashR
 			slog.Warn("trash: cross-device copy failed", "path", filePath, "error", err)
 			return fail("copy to trash failed")
 		}
+		storage.SyncDir(s.trashDir)
 		if err := s.repo.Insert(item); err != nil {
 			os.RemoveAll(dstAbs)
 			slog.Warn("trash: record insert failed", "path", filePath, "error", err)

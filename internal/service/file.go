@@ -276,6 +276,23 @@ func (s *FileService) realFolder(p string) string {
 	return p
 }
 
+// realEntry resolves links in p's parent folder only, so an operation on a link still acts on the link
+func (s *FileService) realEntry(p string) string {
+	c := canonPath(p)
+	if real, ok := s.storage.FolderBehindLink(path.Dir(c)); ok {
+		return path.Join(real, path.Base(c))
+	}
+	return p
+}
+
+func (s *FileService) realEntries(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = s.realEntry(p)
+	}
+	return out
+}
+
 // realDestination is realFolder, unless destination is itself moved or copied: into itself must stay an error
 func (s *FileService) realDestination(paths []string, destination string) string {
 	for _, p := range paths {
@@ -371,7 +388,7 @@ func (s *FileService) Rename(filePath, newName string) error {
 	}
 
 	// Bookkeeping must key on the path storage actually renames
-	filePath = canonPath(filePath)
+	filePath = canonPath(s.realEntry(filePath))
 	if filePath == "/" {
 		return &InvalidRenameError{"cannot rename the root folder"}
 	}
@@ -422,6 +439,7 @@ func (s *FileService) Rename(filePath, newName string) error {
 // Move relocates paths into a destination directory.
 func (s *FileService) Move(paths []string, destination string) ([]storage.OpResult, error) {
 	destination = s.realDestination(paths, destination)
+	paths = s.realEntries(paths)
 	// Validate destination is a directory
 	info, err := s.storage.Stat(destination)
 	if err != nil {
@@ -552,6 +570,7 @@ func (s *FileService) DeleteToTrash(paths []string) ([]storage.OpResult, error) 
 }
 
 func (s *FileService) delete(paths []string, permanent, trashOnly bool) ([]storage.OpResult, error) {
+	paths = s.realEntries(paths)
 	var results []storage.OpResult
 	wentToTrash := false
 	if !permanent && s.trash != nil && s.settings != nil {

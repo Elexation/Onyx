@@ -592,3 +592,54 @@ func TestLinkedFolderBookkeepingUsesRealPath(t *testing.T) {
 		t.Errorf("share not found through the link: %v", err)
 	}
 }
+
+// A share kept under the real path must end or follow when the file is changed through a link
+func TestChangesThroughLinkReachShares(t *testing.T) {
+	h := newHistory(t)
+	for _, n := range []string{"trash", "gone", "name", "move"} {
+		h.write("/real/"+n+".txt", n)
+	}
+	if err := os.Symlink("real", h.path("/link")); err != nil {
+		t.Skipf("symlinks not available here: %v", err)
+	}
+	settings := NewSettingsService(&stubSettingsRepo{})
+	if err := settings.Set(domain.SettingSharesEnabled, "true"); err != nil {
+		t.Fatal(err)
+	}
+	repo := database.NewShareRepo(h.db)
+	shares := NewShareService(repo, settings, h.files)
+	h.files.SetShares(shares)
+	h.trash.SetShares(shares)
+	for _, n := range []string{"trash", "gone", "name", "move"} {
+		if _, err := repo.Create(n, n, "/real/"+n+".txt", false, 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := h.files.DeleteToTrash([]string{"/link/trash.txt"}); err != nil || !res[0].Success {
+		t.Fatalf("trash: %+v, %v", res, err)
+	}
+	if res := h.files.Delete([]string{"/link/gone.txt"}, true); !res[0].Success {
+		t.Fatalf("delete: %+v", res)
+	}
+	if err := h.files.Rename("/link/name.txt", "renamed.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := h.files.Move([]string{"/link/move.txt"}, "/"); err != nil || !res[0].Success {
+		t.Fatalf("move: %+v, %v", res, err)
+	}
+	for p, want := range map[string]bool{
+		"/real/trash.txt": false, "/real/gone.txt": false, "/real/name.txt": false, "/real/move.txt": false,
+		"/real/renamed.txt": true, "/move.txt": true,
+	} {
+		if got, err := repo.GetByPath(p); err != nil || (got != nil) != want {
+			t.Errorf("share on %s: exists=%v, %v, want %v", p, got != nil, err, want)
+		}
+	}
+	// The link itself, not its target
+	if res := h.files.Delete([]string{"/link"}, true); !res[0].Success {
+		t.Fatalf("delete link: %+v", res)
+	}
+	if _, err := os.Stat(h.path("/real/renamed.txt")); err != nil {
+		t.Errorf("real folder touched: %v", err)
+	}
+}

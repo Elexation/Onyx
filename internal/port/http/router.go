@@ -63,7 +63,7 @@ func NewRouter(auth *service.AuthService, files *service.FileService, settings *
 	uploadHandler := handler.NewUploadHandler(files)
 	settingsHandler := handler.NewSettingsHandler(settings, shares, versions, activeListenPort, activeTLS, envOverrides)
 	trashHandler := handler.NewTrashHandler(trash)
-	versionHandler := handler.NewVersionHandler(versions)
+	versionHandler := handler.NewVersionHandler(versions, files)
 	searchHandler := handler.NewSearchHandler(search)
 	shareHandler := handler.NewShareHandler(shares)
 	publicHandler := handler.NewPublicHandler(shares, files, probe, transcode, shareRL, trustedProxy, requireHTTPS)

@@ -493,11 +493,15 @@ type writesRepo struct {
 	SearchRepo
 	written int
 	during  func()
+	synced  chan struct{} // gets one per batch, if set
 }
 
 func (r *writesRepo) SyncBatch(items []database.FileEntry) ([]int64, error) {
 	unchanged, err := r.SearchRepo.SyncBatch(items)
 	r.written += len(items) - len(unchanged)
+	if r.synced != nil {
+		r.synced <- struct{}{}
+	}
 	return unchanged, err
 }
 
@@ -552,13 +556,15 @@ func TestFolderBackDuringScanStaysIndexed(t *testing.T) {
 	if err := os.Rename(h.path("/d"), away); err != nil {
 		t.Fatal(err)
 	}
-	idx.repo = &writesRepo{SearchRepo: idx.repo, during: func() {
+	synced := make(chan struct{}, 10)
+	idx.repo = &writesRepo{SearchRepo: idx.repo, synced: synced, during: func() {
 		if err := os.Rename(away, h.path("/d")); err != nil {
 			t.Fatal(err)
 		}
 		idx.NotifyAdded("/d")
 	}}
 	idx.scan()
+	<-synced // The folder's background walk must end before the database closes
 	if _, total, err := h.search.Search(t.Context(), "kid", 10); err != nil || total != 1 {
 		t.Errorf("found %d, %v, want the file that came back", total, err)
 	}
@@ -590,6 +596,21 @@ func TestLinkedFolderBookkeepingUsesRealPath(t *testing.T) {
 	}
 	if got, err := shares.GetByPath("/link"); err != nil || got == nil {
 		t.Errorf("share not found through the link: %v", err)
+	}
+
+	if link, _, err := shares.Create("/link/a.txt", false, nil, ""); err != nil || link.FilePath != "/real/a.txt" {
+		t.Errorf("share of a file through the link: %+v, %v, want path /real/a.txt", link, err)
+	}
+	h.write("/real/b.txt", "before")
+	if got, err := h.files.CompleteUpload("/link", "b.txt", "replace", uploadSrc(t, "after")); err != nil || got != "/real/b.txt" {
+		t.Errorf("replace through the link: %q, %v", got, err)
+	}
+	h.wantVersions("/real/b.txt", "before")
+	if got, err := h.files.CompleteUpload("/link", "new/deep/c.txt", "", uploadSrc(t, "c")); err != nil || got != "/real/new/deep/c.txt" {
+		t.Errorf("upload into new folders through the link: %q, %v", got, err)
+	}
+	if got := h.files.RealPath("/link/b.txt"); got != "/real/b.txt" {
+		t.Errorf("RealPath = %q, want /real/b.txt", got)
 	}
 }
 

@@ -15,10 +15,11 @@ import (
 
 type VersionHandler struct {
 	versions *service.VersionService
+	files    *service.FileService
 }
 
-func NewVersionHandler(versions *service.VersionService) *VersionHandler {
-	return &VersionHandler{versions: versions}
+func NewVersionHandler(versions *service.VersionService, files *service.FileService) *VersionHandler {
+	return &VersionHandler{versions: versions, files: files}
 }
 
 // List handles GET /api/versions?path=/foo/bar.txt
@@ -29,7 +30,7 @@ func (h *VersionHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.versions.ListVersions(path)
+	items, err := h.versions.ListVersions(h.files.RealPath(path))
 	if err != nil {
 		slog.Warn("version list failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to list versions"})

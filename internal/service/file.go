@@ -279,10 +279,24 @@ func (s *FileService) realFolder(p string) string {
 // realEntry resolves links in p's parent folder only, so an operation on a link still acts on the link
 func (s *FileService) realEntry(p string) string {
 	c := canonPath(p)
-	if real, ok := s.storage.FolderBehindLink(path.Dir(c)); ok {
-		return path.Join(real, path.Base(c))
+	for dir := path.Dir(c); dir != "/"; dir = path.Dir(dir) {
+		if real, ok := s.storage.FolderBehindLink(dir); ok {
+			return path.Join(real, strings.TrimPrefix(c, dir))
+		}
+		// Upload may still have to create folder. Its parents can be links.
+		if exists, err := s.storage.Exists(dir); err != nil || exists {
+			break
+		}
 	}
 	return p
+}
+
+// RealPath resolves every link to a folder in p, so a link to a folder becomes that folder
+func (s *FileService) RealPath(p string) string {
+	if real, ok := s.storage.FolderBehindLink(p); ok {
+		return real
+	}
+	return s.realEntry(p)
 }
 
 func (s *FileService) realEntries(paths []string) []string {
@@ -732,7 +746,8 @@ func (s *FileService) CompleteUpload(targetDir, relativePath, conflictStrategy, 
 		return "", err
 	}
 
-	destPath := path.Join(cleanTarget, cleanRel)
+	// Versions and shares are kept under the real path
+	destPath := strings.TrimPrefix(s.realEntry("/"+path.Join(cleanTarget, cleanRel)), "/")
 
 	// Serialize same-destination finalizes for the whole check→resolve→write
 	// window. Lock key is the original destPath (evaluated now, before any

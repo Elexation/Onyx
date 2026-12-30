@@ -36,7 +36,7 @@ func (s *stubSharePathChecker) ListDirectory(dir string, _ bool) ([]domain.FileI
 	return items, nil
 }
 
-func (s *stubSharePathChecker) FolderBehindLink(string) (string, bool) { return "", false }
+func (s *stubSharePathChecker) RealPath(p string) string { return p }
 
 type fsNotExistErr struct{}
 

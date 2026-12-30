@@ -62,18 +62,22 @@
 	// Auto-purge config: drives header subtitle and per-row "purges in" cell.
 	// `null` = settings fetch failed; hide subtitle/cell.
 	let purgeAgeHours = $state<number | null>(null);
+	let hasSizeLimit = $state(false);
 
 	const allIds = $derived(items.map((i) => i.id));
 
 	const purgeSubtitle = $derived.by(() => {
 		if (purgeAgeHours === null) return null;
-		if (purgeAgeHours <= 0) return "Items never auto-purge.";
+		if (purgeAgeHours <= 0) {
+			return hasSizeLimit ? "Oldest items auto-purge when trash is over its size limit." : "Items never auto-purge.";
+		}
+		const orSooner = hasSizeLimit ? ", or sooner if trash is over its size limit" : "";
 		if (purgeAgeHours >= 24) {
 			const days = Math.floor(purgeAgeHours / 24);
-			return `Items auto-purge after ${days} ${days === 1 ? "day" : "days"}.`;
+			return `Items auto-purge after ${days} ${days === 1 ? "day" : "days"}${orSooner}.`;
 		}
 		const h = Math.floor(purgeAgeHours);
-		return `Items auto-purge after ${h} ${h === 1 ? "hour" : "hours"}.`;
+		return `Items auto-purge after ${h} ${h === 1 ? "hour" : "hours"}${orSooner}.`;
 	});
 
 	function purgesIn(deletedAt: number): string {
@@ -169,6 +173,7 @@
 		const settings = await getSettings().catch(() => null);
 		if (!settings) return;
 		purgeAgeHours = parseDurationHours(settings.values["trash.purge_age"] ?? "720h");
+		hasSizeLimit = Number(settings.values["trash.max_size"] ?? "0") > 0;
 		trashEnabled.set(settings.values["trash.enabled"] === "true");
 	}
 
